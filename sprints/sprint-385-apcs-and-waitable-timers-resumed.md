@@ -34,7 +34,18 @@ timer that queues one, held to the laptop's rows.
   `windows.sync.named_objects`) from the laptop run's three bodies; rows the laptop's bodies give differently are
   dropped by a named row rule, as `windows_laptop_rows` does. The probe joins `store/family_runs/joined-2026-11-27.tsv`,
   held on one vCPU and two.
-- **Not here:** the timer queues and registered waits, the completion ports, the class's thread and module calls.
+- **The forty-fourth review's items** (amended at grading, reviewer-4's sixty-second review, Medium 1). BLACKBOARD 59
+  took that review's Medium "into card 370 ... it resumes with that work", but card 370's committed text holds none of
+  its four items. The tag's code holds two: the APC queue under `W2M_HELD(sync)` and the routines run through
+  `w2m_call_guest`'s frame. This card adds: (a) the wait's end order as a stated, tested property, the wait's state
+  cleared, the routines run FIFO, then 192 returned, with a plant returning 192 before the routines run; (b) a
+  w2m-only two-vCPU judge queueing 10,000 APCs from one vCPU to a thread in an alertable wait on the other, every one
+  delivered, FIFO per thread, each wait returning 192, with a plant taking the queue outside `sync` (the family run
+  queues one APC per row and cannot see a lost or reordered one); (c) the nested-wait rows, an APC routine that itself
+  makes an alertable wait, named below as waiting.
+- **Not here:** the timer queues and registered waits, the completion ports, the class's thread and module calls; the
+  nested-wait rows, which the laptop run's 20 rows (apc.self to timer.named) do not hold: adding them changes the
+  probe, which needs a laptop run, which waits on the user's Smart App Control answer.
 
 ## prerequisites
 
