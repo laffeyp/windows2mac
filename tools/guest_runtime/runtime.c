@@ -82,9 +82,13 @@ static void claim_runtime_word(void) {
  * built for a timed run alone, as the monitor code's `take_runtime` and `record_taking` time a site's: the wait's start
  * and the exit count then to this vCPU's own words before the take; the taken time and the exit count then to the
  * header after it; at the release, still holding the word, the entry at the takings' count, the C's own count and the
- * area's raised (plain adds: only the word's holder writes them). */
+ * area's raised (plain adds: only the word's holder writes them). The entry's eighth word is the last host request
+ * made inside the taking, which the host writes into this vCPU's own word at each hvc #8 (Sprint 386), cleared after,
+ * and in its bits 63:48 the service whose bridge this vCPU entered last, the word after it (W2M_WORD_REQUEST_OFF + 8,
+ * `monitor_code::RUNTIME_SERVICE`), which a timed bridge writes. */
 static volatile u64 *word_timing(void) { return (volatile u64 *)(W2M_MONITOR_VA + W2M_WORD_TIMING_OFF); }
 static volatile u64 *word_wait_start(void) { return (volatile u64 *)(W2M_MONITOR_DATA_VA + W2M_WORD_WAIT_START_OFF); }
+static volatile u64 *word_request(void) { return (volatile u64 *)(W2M_MONITOR_DATA_VA + W2M_WORD_REQUEST_OFF); }
 static void word_waiting(void) {
     word_wait_start()[0] = w2m_lock_clock();
     word_wait_start()[1] = word_timing()[5];
@@ -106,9 +110,11 @@ static void word_released(void) {
         e[4] = word_wait_start()[1];
         e[5] = h[3];
         e[6] = h[5];
+        e[7] = word_request()[0] | (word_request()[1] & 0xFFFFull) << 48;
     }
     h[4] = i + 1;
     h[0] = h[0] + 1;
+    word_request()[0] = 0;
 }
 #endif
 

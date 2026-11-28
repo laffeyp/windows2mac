@@ -474,6 +474,9 @@ static inline void w2m_lock_let_go(u32 *word, u32 lock) {
  * in this vCPU's own monitor data words, `monitor_code::RUNTIME_WAIT_START` and `RUNTIME_WAIT_EXITS`. */
 #define W2M_WORD_TIMING_OFF 0xA8BB000ull
 #define W2M_WORD_WAIT_START_OFF 0x500
+/* this vCPU's last host request inside the taking in hand, `monitor_code::RUNTIME_REQUEST` (Sprint 386), and in the
+ * word after it the service whose bridge it entered last, `monitor_code::RUNTIME_SERVICE` */
+#define W2M_WORD_REQUEST_OFF 0x550
 #define W2M_WORD_TAKINGS 16384ull
 #define W2M_WORD_SITE_RUNTIME 4ull
 #endif

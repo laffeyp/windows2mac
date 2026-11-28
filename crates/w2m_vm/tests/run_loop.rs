@@ -1143,6 +1143,121 @@ fn the_runtime_word_is_free_after_each_served_exit() {
     }
 }
 
+/// Sprint 386 (card M of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): judge 3's count, the host
+/// requests made with the runtime word held by the requesting vCPU, equals the run's `hvc #8` exits, every request
+/// being under the word today; and in the timed image the takings carry the class of the last request each made (the
+/// entry's eighth word, which the host writes at each such request and both releases copy), so the split
+/// (`run::request_split`) holds a request holding whenever a request was made, no more than the requests, each of a
+/// class whose op the count names. `sleeper` runs to ExitProcess on one vCPU and on two, timed, its takings drained at
+/// exits as the game's are (`Guest::drain_runtime_word`), none lost and none run backward; and `semaphore_units` on two,
+/// whose takings pass the timing area's `LOCK_TAKINGS`, keeps every one it counted through the drains.
+#[test]
+fn the_splits_request_holdings_are_held_to_the_requests_under_the_word() {
+    use w2m_vm::run::{request_class_name, request_split};
+    let _one = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
+    let root = root();
+    for (name, vcpus) in [("sleeper", 1u32), ("sleeper", 2), ("semaphore_units", 2)] {
+        let data = fs::read(root.join(format!("tests/data/timed_waits/{name}.exe"))).unwrap();
+        let loaded = load(&data, None, "probe.exe").unwrap();
+        let mut start = Start::console("probe.exe");
+        start.vcpus = vcpus;
+        start.time_runtime_word = true;
+        let mut guest = guest_with_defines(&root, &loaded, &start, &w2m_vm::guest::runtime_defines_for(true));
+        guest.drain_runtime_word = true;
+        let limit = Some(Duration::from_secs(60));
+        let out = run_limited(&mut guest, &loaded, &mut HostCompiler::default(), limit);
+        let what = format!("{name} on {vcpus} vCPUs");
+        assert_eq!(out.stop, Stop::ExitProcess { code: 0 }, "{what}");
+        let requests: u64 = out.requests_under_word.values().sum();
+        let exits = out.exits.get(&8).copied().unwrap_or(0);
+        assert_eq!(
+            requests, exits,
+            "{what}: the requests made under the word, {:?}, against the hvc 8 exits",
+            out.requests_under_word
+        );
+        let w = &out.runtime_word;
+        let split = request_split(&w.takings);
+        assert!(
+            w.lost == 0 && split.backward == 0 && w.takings.len() as u64 == w.counted,
+            "{what}: of {} takings counted, {} written, {} not written, {} backward",
+            w.counted,
+            w.takings.len(),
+            w.lost,
+            split.backward
+        );
+        let holdings = split.request_holdings();
+        let by_class: Vec<(String, usize)> = split
+            .classes
+            .iter()
+            .map(|(c, s)| (request_class_name(*c), s.holds.len()))
+            .collect();
+        eprintln!(
+            "{what}: {} takings, {requests} requests under the word {:?}, request holdings {holdings} {by_class:?}",
+            w.counted, out.requests_under_word
+        );
+        assert!(
+            requests == 0 || holdings > 0,
+            "{what}: the split puts no holding under any request class while {requests} requests were made under the \
+             word: the releases left the takings' eighth word unwritten"
+        );
+        assert!(
+            holdings <= requests,
+            "{what}: {holdings} holdings carry a request, more than the {requests} made under the word"
+        );
+        // each taking of these guests makes one request at most (measured: 7 of sleeper's 8 requests and 18,808 of
+        // semaphore_units' 18,809 each in a holding of its own), and ExitProcess's taking is never released: so each op
+        // but EXIT is held in as many holdings as requests were made of it under the word
+        let mut held_by_op = std::collections::BTreeMap::<u64, u64>::new();
+        for (class, share) in split.classes.iter().filter(|(c, _)| **c != 0) {
+            *held_by_op.entry(class & 0xFF).or_default() += share.holds.len() as u64;
+        }
+        // every request holding names its call site, a return address inside the runtime image
+        let sited = w
+            .takings
+            .iter()
+            .filter(|t| w2m_vm::run::word_class(t.request) != 0 && w2m_vm::run::word_site(t.request) >> 16 == 0)
+            .count();
+        assert_eq!(
+            sited, 0,
+            "{what}: request holdings with no call site in the runtime image"
+        );
+        // every bridge's taking names its service, a thunk the guest's imports hold (the card's amendment)
+        let bridge = w2m_vm::monitor_code::Site::Bridge as u64;
+        let unnamed = w
+            .takings
+            .iter()
+            .filter(|t| t.site == bridge)
+            .filter(|t| {
+                w2m_vm::guest::service_of_tag(w2m_vm::run::service_key(t))
+                    .is_none_or(|th| !guest.served.thunks.contains_key(&th))
+            })
+            .count();
+        let bridged = w.takings.iter().filter(|t| t.site == bridge).count();
+        assert!(
+            bridged > 0 && unnamed == 0,
+            "{what}: of {bridged} bridge takings, {unnamed} name no service the guest's thunks hold"
+        );
+        let made: std::collections::BTreeMap<u64, u64> = out
+            .requests_under_word
+            .iter()
+            .filter(|(op, _)| **op != w2m_vm::host_request::HOST_EXIT)
+            .map(|(op, n)| (*op, *n))
+            .collect();
+        assert_eq!(
+            held_by_op, made,
+            "{what}: the request holdings by op against the requests made under the word but ExitProcess's"
+        );
+        if name == "semaphore_units" {
+            assert!(
+                w.counted > w2m_vm::monitor_code::LOCK_TAKINGS,
+                "{what}: {} takings, not past the timing area's {}, so no drain was judged",
+                w.counted,
+                w2m_vm::monitor_code::LOCK_TAKINGS
+            );
+        }
+    }
+}
+
 /// `tests/data/timed_waits/<name>.exe` run by the `w2m-vm` binary on `vcpus` vCPUs, through `scripts/sign_and_run.sh`,
 /// which signs it for the hypervisor, as the gates run each guest: its stop, its output and its stderr. The binary
 /// gives the guest what an in-process run does not: its program's file and the file bridge (Sprint 328).

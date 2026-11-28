@@ -183,6 +183,12 @@ pub fn runtime_word_held(mem: ConcurrentGuestMemory<'_>, own: u32) -> bool {
     holder == HOST_OWNER || (own != 0 && holder == own)
 }
 
+/// The runtime word's holder, one load as `runtime_word_held` reads it (Sprint 386, judge 3 of
+/// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): 0 free, `HOST_OWNER` the host, else a vCPU's owner.
+pub fn runtime_word_holder(mem: ConcurrentGuestMemory<'_>) -> u32 {
+    runtime_word(mem).load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The host releases the runtime word it took.
 pub fn host_release_runtime_word(mem: ConcurrentGuestMemory<'_>) {
     runtime_word(mem).store(0, std::sync::atomic::Ordering::Release);
@@ -244,6 +250,20 @@ pub const RUNTIME_WAIT_EXITS: u64 = 0x508;
 /// MONITOR_DATA + this + 16 * lock (Sprint 358): a leaf lock's taking in hand on this vCPU, its wait start and taken
 /// time, which the C keeps (`runtime.h` `W2M_LOCK_TAKING_OFF`) while it holds the lock.
 pub const LOCK_TAKING: u64 = 0x510;
+/// MONITOR_DATA + this (Sprint 386, card M of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): the host
+/// request this vCPU made last inside the taking of the runtime word in hand, which the host writes at each `hvc #8` made
+/// under the word in a timed run (its class and call site, `run::request_word`); both releases copy it into the entry's
+/// eighth word and clear it (`record_taking`,
+/// `runtime.c` `word_released`), so a taking that made no request carries 0. Past `LOCK_TAKING`'s four locks.
+pub const RUNTIME_REQUEST: u64 = 0x550;
+const _: () = assert!(RUNTIME_REQUEST >= LOCK_TAKING + 16 * 4 && RUNTIME_REQUEST + 8 <= PAGE);
+/// MONITOR_DATA + this (Sprint 386, the card's amendment): the service whose bridge this vCPU entered last, its thunk's
+/// index + 1 (`guest::bridge` writes it in a timed image, before its take of the word or its call), which both releases
+/// copy into the entry's eighth word's bits 63:48, so a taking by a bridge or by the C inside its service names the
+/// service: EnterCriticalSection's, SleepConditionVariableSRW's. 0 before any bridge. A switch's, a compile's or an
+/// exception entry's taking carries the last bridge's and is read by its site.
+pub const RUNTIME_SERVICE: u64 = 0x558;
+const _: () = assert!(RUNTIME_SERVICE == RUNTIME_REQUEST + 8 && RUNTIME_SERVICE + 8 <= PAGE);
 /// MONITOR_VA + this (Sprint 358): the four leaf locks' timing areas, at the monitor region's end, each `LOCK_AREA`
 /// bytes in the order of `events::Lock::ALL` (`runtime.h` `W2M_LOCK_AREAS_VA`): its takings at +0, counted by an atomic
 /// add even past its end, and from +64 one 32-byte entry a taking, wait start, taken, released, and the lock word as
@@ -347,7 +367,8 @@ pub fn take_runtime(a: &mut Assembler, timed: bool) {
 
 /// The taking written to the next entry with the release time and exit count, and counted, through three registers
 /// the site has free (`base`, `r1`, `r2`). Past `LOCK_TAKINGS` the taking is counted and not written, and the run's
-/// reader refuses the record.
+/// reader refuses the record. The entry's eighth word is the last host request made inside the taking, this vCPU's
+/// `RUNTIME_REQUEST`, which is cleared after, written or not (Sprint 386).
 pub fn record_taking(a: &mut Assembler, site: Site, base: u32, r1: u32, r2: u32) {
     let full = a.label();
     a.emit(&[a64::ISB, a64::mrs(r2, a64::CNTVCT_EL0)]);
@@ -380,6 +401,10 @@ pub fn record_taking(a: &mut Assembler, site: Site, base: u32, r1: u32, r2: u32)
         a64::str(8, r2, r1, e), // wait start
         a64::ldr(8, r2, base, RUNTIME_WAIT_EXITS as u32),
         a64::str(8, r2, r1, e + 32), // exits at the wait start
+        a64::ldr(8, r2, base, RUNTIME_REQUEST as u32),
+        a64::str(8, r2, r1, e + 56), // the last request inside the taking (Sprint 386)
+        a64::ldr(2, r2, base, RUNTIME_SERVICE as u32),
+        a64::str(2, r2, r1, e + 62), // the service's bridge, the word's bits 63:48 (Sprint 386's amendment)
     ]);
     a.emit(&a64::mov_imm(base, MONITOR_VA + LOCK_TIMING));
     a.bind(full);
@@ -388,6 +413,9 @@ pub fn record_taking(a: &mut Assembler, site: Site, base: u32, r1: u32, r2: u32)
         a64::addi(r2, r2, 1),
         a64::str(8, r2, base, LOCK_TAKINGS_COUNT as u32),
     ]);
+    // the request word cleared for the next taking, its entry written or past the area's end
+    a.emit(&a64::mov_imm(base, MONITOR_VA + MONITOR_DATA));
+    a.emit(&[a64::str(8, 31, base, RUNTIME_REQUEST as u32)]);
 }
 
 /// The runtime word released, the taking recorded first when `timed`, through `free` (three registers the site does

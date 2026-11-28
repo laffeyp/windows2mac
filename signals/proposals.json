@@ -551,6 +551,31 @@
     "into": "0.14",
     "grounds": "project — the Decision \"The vocabulary for each lock's hold and wait\" (2026-11-25); sprints/sprint-357-vocabulary-0-14.md; check_records.rs (the records check holds E1, E6 and E15, and now E16); SDD — PRINCIPLES.md proposal taxonomy (INVARIANT_PROPOSED, Layer 7), AGENTS.md hard rule 2; practice — a field whose meaning depends on another is checked where both are read, not left to prose (P29's form)"
    }
+  },
+  {
+   "id": "P33",
+   "kind": "PAYLOAD_FIELD_PROPOSED",
+   "layer": 2,
+   "candidate": [
+    "MEASUREMENT_RECORDED.request_class: text, optional, the host request class a runtime_word_* figure measures (crates/w2m_vm/src/run.rs request_class_name: an op of runtime.h's host and file enums, THREAD/, EXCEPTION/ and KERNEL/ with a sub-request), present only with holder host_request",
+    "MEASUREMENT_RECORDED.service: text, optional, the import (\"DLL!Function\") whose bridge or C took the runtime word, for a runtime_word_* figure split by service, present only with holder service"
+   ],
+   "source": "sprints/sprint-386-the-runtime-words-waits-measured-by-request-class.md (card M of docs/design-host-requests-off-the-runtime-word-2026-11-26.md, 347-361, and the card's amendments: the critical sections', SRW locks' and condition variables' holds; the measurement on the record); signals/0.14.json MEASUREMENT_RECORDED's note, which gives variant no form on a runtime_word_* metric and splits those by holder alone (E15, P29)",
+   "rationale": "Sprint 386 measures the runtime word's takings by host request class and by service on the game's two-vCPU batch runs; 0.14 admits only their totals and the split by holder on the record, so the finer split is kept in store/batch_run/runtime-word-split-2026-11-28.tsv, held to the records' totals by crates/w2m_vm/tests/batch_record.rs. Left open: a vocabulary change is its own card (AGENTS.md hard rule 6; Sprint 357 preceded 358), and no card yet reads the class split from a record.",
+   "status": "open",
+   "revisit": "a card that reads the runtime word's split by request class or service from a record, such as a C2 release card's gate measuring its class's wait removed (the design's Revisit if: \"A release card's own measure, taken again at its gate\")"
+  },
+  {
+   "id": "P34",
+   "kind": "ENUM_EXTENDED",
+   "layer": 2,
+   "candidate": [
+    "lock += run, the host's run lock (GuestLock, crates/w2m_vm/src/run.rs), so its hold and wait go on lock_hold_ns_p50/_p99, lock_wait_ns_p50/_p99 and lock_takings with E16 kept"
+   ],
+   "source": "sprints/sprint-386-the-runtime-words-waits-measured-by-request-class.md (its Emits: lock_* for GuestLock); signals/0.14.json enum lock (heap, slots, handles, sync_objects, the service table's leaf classes, held equal to crates/guest_runtime/src/services.rs Lock by a test, P31) and E16 (lock present exactly on the five lock_* metrics, P32)",
+   "rationale": "GuestLock is the host's lock, not a leaf class of the guest's service table, so no 0.14 lock value names it and E16 forbids a lock_* figure without one; Sprint 386 keeps its serves' holds and waits by kind in store/batch_run/runtime-word-split-2026-11-28.tsv (rows lock). The value cannot join enum lock while P31's test holds that enum equal to the service table's classes; the proposal says which: a second field (host_lock) or the test widened. Left open, as P33.",
+   "status": "open",
+   "revisit": "card H of docs/design-host-requests-off-the-runtime-word-2026-11-26.md, whose gate takes card M's measure of GuestLock again"
   }
  ]
 }

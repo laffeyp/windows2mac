@@ -576,6 +576,22 @@ fn branched_over(a: &mut Assembler, code: impl FnOnce(&mut Assembler)) {
     a.bind(past);
 }
 
+/// The tag a timed bridge writes for its service (Sprint 386's amendment): its thunk's index + 1, 16 bits, so 0 is no
+/// service; `service_of_tag` gives the thunk back.
+pub fn service_tag(thunk: u64) -> u64 {
+    let index = (thunk - pe_loader::THUNK_BASE) / 16 + 1;
+    assert!(
+        index <= 0xFFFF,
+        "thunk {thunk:#x}: past the 16 bits a taking names its service in"
+    );
+    index
+}
+
+/// The thunk a taking's service tag names, None for 0.
+pub fn service_of_tag(tag: u64) -> Option<u64> {
+    tag.checked_sub(1).map(|i| pe_loader::THUNK_BASE + 16 * i)
+}
+
 /// A service's bridge (`_bridge`, vm_backend 3746). `service`: its address, whether it sets RAX, and the lock its call
 /// holds (`Service::lock_in`). Change 1's class none (Sprint 342): a call of class none takes no runtime word, and a
 /// traced call takes it whatever its class, since `w2m_traced` writes the process-wide trace area. The take's and the
@@ -614,6 +630,13 @@ fn bridge(
         None => service_va,
     };
     let word = lock == Lock::RuntimeWord || traced.is_some();
+    if timed {
+        // the service named for the takings inside it, its thunk's index + 1, whatever its class (Sprint 386's
+        // amendment; `monitor_code::RUNTIME_SERVICE`); x16 and x18, which the take clobbers already
+        a.emit(&a64::mov_imm(16, service_tag(thunk)));
+        a.emit(&a64::mov_imm(18, MONITOR_VA + MONITOR_DATA));
+        a.emit(&[a64::str(8, 16, 18, crate::monitor_code::RUNTIME_SERVICE as u32)]);
+    }
     a.emit(&count_from_budget());
     if word {
         take_runtime(a, timed);
@@ -704,6 +727,10 @@ pub struct Guest {
     pub image_range: Option<(u64, u64)>,
     /// the runtime word's takings timed in the monitor code and bridges (`Start::time_runtime_word`, Sprint 164)
     pub time_runtime_word: bool,
+    /// with `time_runtime_word`, the timing area's takings drained into the run's records at an exit once it holds
+    /// `run::DRAIN_AT` of them, so a run of more takings than the area's `LOCK_TAKINGS` keeps them all (Sprint 386: the
+    /// game's batch run); off, the area holds the run's first takings, as `run_measurements` reads them
+    pub drain_runtime_word: bool,
     /// the order the DLLs' entries run in (`self.ld.init_order`; Sprint 156)
     pub init_order: Vec<usize>,
     /// what PEB.Ldr is written again from after a late load (`_write_loader_data`; Sprint 205): the program's entry and
@@ -1023,6 +1050,7 @@ impl Guest {
             symbols: image.symbols.clone(),
             image_range: loaded.image.as_ref().map(|p| (p.image_base, p.size_of_image as u64)),
             time_runtime_word: timed,
+            drain_runtime_word: false,
             init_order: loaded.init_order.clone(),
             image_entry: loaded.image_entry,
             dependency_order: loaded.dependency_order.clone(),
@@ -1904,6 +1932,19 @@ mod tests {
             "W2M_WORD_WAIT_START_OFF"
         );
         assert_eq!(value("W2M_WORD_TAKINGS"), Some(LOCK_TAKINGS), "W2M_WORD_TAKINGS");
+        // the last request inside a taking, the entry's eighth word (Sprint 386)
+        assert_eq!(
+            value("W2M_WORD_REQUEST_OFF"),
+            Some(crate::monitor_code::RUNTIME_REQUEST),
+            "W2M_WORD_REQUEST_OFF"
+        );
+        assert!(
+            c.contains("e[7] = word_request()[0] | (word_request()[1] & 0xFFFFull) << 48;")
+                && c.contains("word_request()[0] = 0;")
+                && crate::monitor_code::RUNTIME_SERVICE == crate::monitor_code::RUNTIME_REQUEST + 8,
+            "runtime.c's release copies the request word and the service, the word after it, into the entry's eighth \
+             word, and clears the request"
+        );
         assert_eq!(
             value("W2M_WORD_SITE_RUNTIME"),
             Some(Site::Runtime as u64),

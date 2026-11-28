@@ -1190,3 +1190,135 @@ fn a_two_vcpu_record_carries_its_count() {
         ]
     );
 }
+
+/// Card M's measuring runs' split (Sprint 386; `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` 347-361),
+/// finer than vocabulary 0.14 carries: by host request class ("word"), by call site ("site"), by the service whose
+/// bridge or C took the word ("service": the critical sections', SRW locks' and condition variables' among them), and
+/// `GuestLock`'s serves ("lock"), each row prefixed by its record's directory under `store/runs/`. Written by this test
+/// from the file `w2m-vm --game --runtime-word` wrote for each run, which `scripts/batch-run-record.sh --runtime-word`
+/// keeps in the record's sidecar directory (`SPLIT_SIDECAR`), with `W2M_WRITE_RUNTIME_WORD_SPLIT` naming the records,
+/// comma separated; read back otherwise.
+const WORD_SPLIT: &str = "store/batch_run/runtime-word-split-2026-11-28.tsv";
+
+/// A measuring record's own split, in its directory's `sidecar/`, which substrate keeps off the bus and out of the
+/// record's frames, CRC and replay (substrate `src/substrate/record/sidecar.py`), its first line "# execution <id>".
+const SPLIT_SIDECAR: &str = "sidecar/runtime-word.tsv";
+
+/// A record's runtime word metrics, by (metric, holder or "all"), the value as written.
+fn word_metrics(record: &Path) -> BTreeMap<(String, String), u64> {
+    measurements(&w2m_events(record))
+        .iter()
+        .filter(|m| m["metric"].as_str().is_some_and(|s| s.starts_with("runtime_word_")))
+        .map(|m| {
+            let holder = m["holder"].as_str().unwrap_or("all").to_string();
+            let value = m["value"].as_f64().unwrap().round() as u64;
+            ((m["metric"].as_str().unwrap().to_string(), holder), value)
+        })
+        .collect()
+}
+
+/// Sprint 386 (the card's Emits): the stored split holds, for each of its records, the totals and the holders the
+/// record's MEASUREMENT_RECORDED carries, value for value (the "total" and "holder" rows: the takings, and the holds' and
+/// the waits' p50 and p99, a holder with no wait behind it carrying no wait on the record), and its class rows' holdings
+/// sum to the host requests' holder's, so the finer split cannot drift from the record it was measured with.
+#[test]
+fn the_stored_runtime_word_split_holds_its_records_totals() {
+    let root = root();
+    if let Ok(names) = std::env::var("W2M_WRITE_RUNTIME_WORD_SPLIT") {
+        let names: Vec<&str> = names.split(',').collect();
+        let mut text = format!(
+            "# Sprint 386, card M of docs/design-host-requests-off-the-runtime-word-2026-11-26.md: the game's batch run on two \
+             vCPUs, timed, by scripts/batch-run-record.sh --vcpus 2 --runtime-word; the records {}; each row its record's \
+             directory, then the split w2m-vm --game --runtime-word wrote beside it (crates/w2m_vm/src/bin/w2m-vm.rs \
+             write_word_split): word, a host request class; site, a class and the runtime function w2m_host returned \
+             into; service, the import whose bridge or C took the word; holder and total, the figures on the record; \
+             lock, GuestLock's serves by kind; held to the records by crates/w2m_vm/tests/batch_record.rs\n",
+            names.join(" ")
+        );
+        for name in &names {
+            let file = root.join("store/runs").join(name).join(SPLIT_SIDECAR);
+            for line in fs::read_to_string(&file).unwrap().lines() {
+                if line.starts_with("# measure") {
+                    text += &format!("# record\t{}\n", &line[2..]);
+                } else if !line.starts_with('#') {
+                    text += &format!("{name}\t{line}\n");
+                }
+            }
+        }
+        fs::write(root.join(WORD_SPLIT), text).unwrap();
+    }
+    let text = fs::read_to_string(root.join(WORD_SPLIT)).unwrap();
+    let mut rows: BTreeMap<String, Vec<Vec<&str>>> = BTreeMap::new();
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cells.len(), 12, "{WORD_SPLIT}: a row of {} fields: {line}", cells.len());
+        rows.entry(cells[0].to_string()).or_default().push(cells);
+    }
+    assert!(
+        rows.len() >= 3,
+        "{WORD_SPLIT} holds {} records, the card's three runs or more",
+        rows.len()
+    );
+    for (name, rows) in &rows {
+        // every row the record's own split's, line for line, and that split the record's execution's
+        let record = root.join("store/runs").join(name);
+        let source = fs::read_to_string(record.join(SPLIT_SIDECAR)).unwrap();
+        let execution = w2m_events(&record)
+            .iter()
+            .find(|(k, _)| k == "EXECUTION_COMPLETED")
+            .map(|(_, p)| p["execution_id"].as_str().unwrap().to_string());
+        assert_eq!(
+            source.lines().next().and_then(|l| l.strip_prefix("# execution ")),
+            execution.as_deref(),
+            "{name}: its {SPLIT_SIDECAR}'s execution against its record's"
+        );
+        let theirs: Vec<&str> = source.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            theirs.len(),
+            rows.len(),
+            "{name}: {WORD_SPLIT}'s rows against its {SPLIT_SIDECAR}'s"
+        );
+        for (k, (ours, theirs)) in rows.iter().zip(&theirs).enumerate() {
+            assert_eq!(
+                ours[1..].join("\t"),
+                *theirs,
+                "{name}: {WORD_SPLIT}'s row {k} of the record against its {SPLIT_SIDECAR}'s"
+            );
+        }
+        let on_record = word_metrics(&record);
+        let mut from_file = BTreeMap::new();
+        let n = |s: &str| s.parse::<u64>().unwrap();
+        for r in rows.iter().filter(|r| r[1] == "total" || r[1] == "holder") {
+            let holder = if r[1] == "total" { "all" } else { r[2] };
+            let mut put = |metric: &str, value: u64| {
+                from_file.insert((metric.to_string(), holder.to_string()), value);
+            };
+            if r[1] == "total" {
+                put("runtime_word_takings", n(r[3]));
+            }
+            put("runtime_word_hold_ns_p50", n(r[6]));
+            put("runtime_word_hold_ns_p99", n(r[7]));
+            if n(r[8]) > 0 {
+                put("runtime_word_wait_ns_p50", n(r[9]));
+                put("runtime_word_wait_ns_p99", n(r[10]));
+            }
+        }
+        assert_eq!(
+            from_file, on_record,
+            "{name}: {WORD_SPLIT}'s totals and holders against its record's"
+        );
+        let classes: u64 = rows
+            .iter()
+            .filter(|r| r[1] == "word" && r[2] != "none" && r[2] != "any")
+            .map(|r| n(r[3]))
+            .sum();
+        let requests = rows
+            .iter()
+            .find(|r| r[1] == "holder" && r[2] == "host_request")
+            .map_or(0, |r| n(r[3]));
+        assert_eq!(
+            classes, requests,
+            "{name}: the class rows' holdings against the host requests'"
+        );
+    }
+}

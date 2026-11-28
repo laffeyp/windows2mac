@@ -250,22 +250,38 @@ pub struct Taking {
     pub exits_at_wait_start: u64,
     pub exits_at_taken: u64,
     pub exits_at_released: u64,
+    /// the entry's eighth word (Sprint 386): the last host request made inside the taking, its class and call site
+    /// (`request_word`); 0 when it made none
+    pub request: u64,
 }
 
 /// The runtime word's takings the guest timed: how many it counted, and those it wrote (no more than
-/// `LOCK_TAKINGS`).
+/// `LOCK_TAKINGS`, or with `Guest::drain_runtime_word` every one the drains kept).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeWordTimes {
     pub counted: u64,
     pub takings: Vec<Taking>,
     /// of `counted`, the takings the runtime's C made (`Site::Runtime`, Sprint 358's amendment)
     pub counted_in_c: u64,
+    /// of `counted`, the takings past the area's end between two drains, counted and never written (Sprint 386)
+    pub lost: u64,
 }
 
-/// The timing area as the guest left it.
-pub fn read_runtime_word(mem: ConcurrentGuestMemory<'_>) -> RuntimeWordTimes {
-    let counted = mem.read_u64(LOCK_TIMING + LOCK_TAKINGS_COUNT);
-    let takings = (0..counted.min(LOCK_TAKINGS))
+/// The takings drained from the timing area during the run (Sprint 386), in their order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Drained {
+    pub takings: Vec<Taking>,
+    pub counted: u64,
+    pub lost: u64,
+}
+
+/// The area's takings a drain waits for (Sprint 386): a quarter of `LOCK_TAKINGS`, so the area holds three quarters more
+/// takings before the next exit of any vCPU drains it.
+pub const DRAIN_AT: u64 = LOCK_TAKINGS / 4;
+
+/// The entries the area holds at `counted`.
+fn read_entries(mem: ConcurrentGuestMemory<'_>, counted: u64) -> Vec<Taking> {
+    (0..counted.min(LOCK_TAKINGS))
         .map(|i| {
             let e = LOCK_TIMING + LOCK_ENTRIES + LOCK_ENTRY * i;
             let w = |k: u64| mem.read_u64(e + 8 * k);
@@ -277,15 +293,339 @@ pub fn read_runtime_word(mem: ConcurrentGuestMemory<'_>) -> RuntimeWordTimes {
                 exits_at_wait_start: w(4),
                 exits_at_taken: w(5),
                 exits_at_released: w(6),
+                request: w(7),
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The area's takings moved into `drained` and its count set to 0, once it holds `DRAIN_AT` (Sprint 386). Called under
+/// the runtime word, held by the host or by the exiting vCPU's guest, which is stopped in its exit: every entry, its
+/// count and the count's index are written by the word's holder before it lets the word go (`record_taking`,
+/// `runtime.c` `word_released`), so no taking is half written here. The in-hand taking's header words (+8, +24) are its
+/// holder's and are left; the C's own count (`LOCK_C_TAKINGS`) is a total, not an index, and is left.
+fn drain_takings(mem: ConcurrentGuestMemory<'_>, drained: &mut Drained) {
+    let counted = mem.read_u64(LOCK_TIMING + LOCK_TAKINGS_COUNT);
+    if counted >= DRAIN_AT {
+        drain_takings_from(mem, drained, counted);
+    }
+}
+
+/// The area's `counted` takings moved into `drained`, under the runtime word as `drain_takings` says.
+fn drain_takings_from(mem: ConcurrentGuestMemory<'_>, drained: &mut Drained, counted: u64) {
+    drained.takings.extend(read_entries(mem, counted));
+    drained.counted += counted;
+    drained.lost += counted.saturating_sub(LOCK_TAKINGS);
+    mem.write_u64(LOCK_TIMING + LOCK_TAKINGS_COUNT, 0);
+}
+
+/// How often the drain thread drains the timing area (Sprint 386). Measured on the game's batch run on two vCPUs with the
+/// drain at exits alone: 66,510,140 takings in 174.9 s, 33,446,943 of them past the area's end between two exits, the
+/// takings coming in stretches with no exit on either vCPU. At the run's 380,000 takings a second, 5 ms is 1,900 a
+/// drain, an eighth of the area's 16,384, and a stretch would need 3.3 million a second to fill it.
+pub const DRAIN_PERIOD: Duration = Duration::from_millis(5);
+
+/// The run's drain thread (Sprint 386): every `DRAIN_PERIOD`, the host's take of the runtime word, as the link thread
+/// takes it, given up at the run's stop, then the run's lock, then the drain of every taking the area holds; ends when
+/// `end`'s sender is dropped, once the vCPUs' threads have ended. Its holds of the run's lock are timed under its own
+/// kind, and the guests' waits behind its holds of the word fall in the split's `unoverlapped`, as the host's do.
+fn drain_every_period(lock: &GuestLock<'_>, stopping: &RunStop, end: std::sync::mpsc::Receiver<()>) {
+    let mem = lock.view();
+    while end.recv_timeout(DRAIN_PERIOD) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        if !crate::monitor_code::take_word_for_guest(mem, crate::monitor_code::HOST_OWNER, &|| stopping.stopped()) {
+            return;
+        }
+        let word = RuntimeWordGuard { mem, took: true };
+        {
+            let mut held = lock.serve(VcpuPages::FIRST).of("the timing's drain", 0);
+            let counted = mem.read_u64(LOCK_TIMING + LOCK_TAKINGS_COUNT);
+            if counted > 0 {
+                drain_takings_from(mem, &mut held.records.word, counted);
+            }
+        }
+        drop(word);
+    }
+}
+
+/// The timing area as the guest left it.
+pub fn read_runtime_word(mem: ConcurrentGuestMemory<'_>) -> RuntimeWordTimes {
+    let counted = mem.read_u64(LOCK_TIMING + LOCK_TAKINGS_COUNT);
+    let takings = read_entries(mem, counted);
     let counted_in_c = mem.read_u64(LOCK_TIMING + crate::monitor_code::LOCK_C_TAKINGS);
     RuntimeWordTimes {
         counted,
         takings,
         counted_in_c,
+        lost: counted.saturating_sub(LOCK_TAKINGS),
     }
+}
+
+/// A host request's class (Sprint 386): its op in bits 7:0, and for the three ops whose first argument names a
+/// sub-request (THREAD 30, EXCEPTION 31, KERNEL 33; `runtime.h`), that argument in bits 15:8, since the release cards of
+/// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` split those ops by sub-request. Every op and
+/// sub-request `runtime.h` names is below 256 (`request_class_names_are_runtime_hs`).
+pub fn request_class(op: u64, a0: u64) -> u64 {
+    match op {
+        30 | 31 | 33 => op & 0xFF | (a0 & 0xFF) << 8,
+        _ => op & 0xFF,
+    }
+}
+
+/// A taking's eighth word as the host writes it at a request (Sprint 386): the request's class in bits 15:0 and, from
+/// bit 16, its call site as an offset into the runtime image, 0 outside it: the return address `w2m_host` was called
+/// with (x30 at its `hvc #8`, a leaf's), or the `hvc` itself where a caller inlined it. The release cards of the design are by call site, and several ops are made from
+/// sites of different cards (FILE_READ from LoadImageW's read, card 5, and ReadFile's, card 8); the site names which.
+pub fn request_word(class: u64, return_address: u64) -> u64 {
+    use guest_runtime::layout::{RUNTIME_IMAGE_SIZE, RUNTIME_IMAGE_VA};
+    let site = return_address
+        .checked_sub(RUNTIME_IMAGE_VA)
+        .filter(|o| *o < RUNTIME_IMAGE_SIZE)
+        .unwrap_or(0);
+    class & 0xFFFF | site << 16
+}
+
+/// The class of a taking's eighth word, its bits 15:0.
+pub fn word_class(word: u64) -> u64 {
+    word & 0xFFFF
+}
+
+/// The class and call site of a taking's eighth word, its bits 47:0.
+pub fn word_site(word: u64) -> u64 {
+    word & 0xFFFF_FFFF_FFFF
+}
+
+/// What a taking held the runtime word for, as the vocabulary's `holder` names it (0.13, P27; Sprint 386): a host request
+/// when its eighth word names one; an in-VM compile and install at the compile site; a guest service at a bridge, in
+/// the C or at the exception entry; none at the switch stub, which is no holder the vocabulary names. `turn_start` and
+/// `spin` are the host's takes, which the guest does not time.
+pub fn holder_of(t: &Taking) -> Option<events::Holder> {
+    use crate::monitor_code::Site;
+    if word_class(t.request) != 0 {
+        Some(events::Holder::HostRequest)
+    } else if t.site == Site::Compile as u64 {
+        Some(events::Holder::CompileInstall)
+    } else if t.site == Site::Switch as u64 {
+        None
+    } else {
+        Some(events::Holder::Service)
+    }
+}
+
+/// `holder_of` as a split's key: 0 for none, else its place in `events::Holder::ALL` + 1.
+pub fn holder_key(t: &Taking) -> u64 {
+    holder_of(t).map_or(0, |h| {
+        events::Holder::ALL.iter().position(|x| *x == h).unwrap() as u64 + 1
+    })
+}
+
+/// The holder a `holder_key` names.
+pub fn holder_of_key(key: u64) -> Option<events::Holder> {
+    key.checked_sub(1)
+        .and_then(|i| events::Holder::ALL.get(i as usize).copied())
+}
+
+/// The service a taking was made in (Sprint 386's amendment): the tag in its eighth word's bits 63:48
+/// (`monitor_code::RUNTIME_SERVICE`, `guest::service_tag`) for a bridge's taking or the C's inside a service; 0 for a
+/// switch's, a compile's or an exception entry's, whose word carries the last bridge's.
+pub fn service_key(t: &Taking) -> u64 {
+    use crate::monitor_code::Site;
+    if t.site == Site::Bridge as u64 || t.site == Site::Runtime as u64 {
+        t.request >> 48
+    } else {
+        0
+    }
+}
+
+/// A request class's name, `runtime.h`'s enum names without their `W2M_HOST_` or `W2M_` prefix, the sub-request after a
+/// slash ("THREAD/STACK_GROW"); a number the runtime does not name, by its number. 0 is no request.
+pub fn request_class_name(class: u64) -> String {
+    const OPS: [&str; 34] = [
+        "none",
+        "WRITE",
+        "EXIT",
+        "CLOCK",
+        "UNIMPLEMENTED",
+        "RUNTIME_FAULT",
+        "FILE_LOOKUP",
+        "FILE_OPEN",
+        "FILE_CLOSE",
+        "FILE_READ",
+        "FILE_WRITE",
+        "FILE_SIZE",
+        "FILE_TRUNCATE",
+        "FILE_UNLINK",
+        "FILETIME",
+        "MODULE",
+        "PROC",
+        "MODULE_PATH",
+        "MODULE_AT",
+        "VIRTUAL_ALLOC",
+        "VIRTUAL_FREE",
+        "VIRTUAL_PROTECT",
+        "VIRTUAL_QUERY",
+        "RANDOM",
+        "FILE_STAT",
+        "FILE_MKDIR",
+        "FILE_RMDIR",
+        "FILE_FSTAT",
+        "FILE_DUP",
+        "MAP_VIEW",
+        "THREAD",
+        "EXCEPTION",
+        "FILE_LIST",
+        "KERNEL",
+    ];
+    const THREAD: [&str; 11] = [
+        "",
+        "CREATE",
+        "EXIT_STUB",
+        "END",
+        "SUSPEND",
+        "RESUME",
+        "CONTEXT",
+        "EXIT_CODE",
+        "SIGNAL_RETIRED",
+        "STACK_GROW",
+        "WAKE",
+    ];
+    const EXCEPTION: [&str; 3] = ["", "STUBS", "CAPTURE_XMM"];
+    const KERNEL: [&str; 14] = [
+        "",
+        "EVENT_OPEN",
+        "EVENT_STATE",
+        "EVENT_TAKE",
+        "EVENT_SET",
+        "EVENT_RESET",
+        "CLOSE",
+        "PIPE_CREATE",
+        "PIPE_READ",
+        "PIPE_WRITE",
+        "PROCESS_CREATE",
+        "PROCESS_STATE",
+        "REF",
+        "NAMED_OPEN",
+    ];
+    let (op, sub) = (class & 0xFF, class >> 8 & 0xFF);
+    let name = |names: &[&str], n: u64| match names.get(n as usize) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => n.to_string(),
+    };
+    // an op alone (judge 3's count is by op), its sub-request 0, by its own name
+    match op {
+        30 if sub > 0 => format!("THREAD/{}", name(&THREAD, sub)),
+        31 if sub > 0 => format!("EXCEPTION/{}", name(&EXCEPTION, sub)),
+        33 if sub > 0 => format!("KERNEL/{}", name(&KERNEL, sub)),
+        _ => name(&OPS, op),
+    }
+}
+
+/// One request class's share of the runtime word's takings (Sprint 386, card M): the holdings whose last request is of
+/// the class, and the waits of other takings that overlap such a holding. Counter ticks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassShare {
+    /// each holding's ticks, taken to released
+    pub holds: Vec<u64>,
+    /// each wait's whole ticks, wait start to taken, of the takings whose wait overlaps a holding of this class; a wait
+    /// that overlaps holdings of several classes counts under each
+    pub waits: Vec<u64>,
+    /// of those waits, the ticks a holding of this class overlaps
+    pub overlapped: u64,
+}
+
+/// The runtime word's takings split by the class of the last host request each holding made (Sprint 386; card M of
+/// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`: "A wait whose span overlaps another vCPU's holding of
+/// class X counts under X; every vCPU reads the one virtual counter").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestSplit {
+    /// by class (`request_class`), 0 for the holdings that made no request
+    pub classes: BTreeMap<u64, ClassShare>,
+    /// the ticks from the first taking's wait start to the last taking's release
+    pub span: u64,
+    /// the takings' wait ticks no timed holding overlaps: the host's own holdings, which the guest does not time, and
+    /// the hand-over between holders
+    pub unoverlapped: u64,
+    /// the takings whose times ran backward, left out of the split
+    pub backward: u64,
+}
+
+impl RequestSplit {
+    /// The holdings that carry a request, of every class but 0.
+    pub fn request_holdings(&self) -> u64 {
+        self.classes
+            .iter()
+            .filter(|(class, _)| **class != 0)
+            .map(|(_, share)| share.holds.len() as u64)
+            .sum()
+    }
+}
+
+/// The split of `takings` (Sprint 386). The word is held by one holder at a time, so the holdings, in the order the
+/// takings were taken, do not overlap one another, and a holding that overlaps a taking's wait is another holder's: a
+/// vCPU waiting holds nothing. Each wait is walked against the holdings taken before its own taking whose release is past
+/// its start.
+pub fn request_split(takings: &[Taking]) -> RequestSplit {
+    request_split_by(takings, |t| word_class(t.request))
+}
+
+/// `request_split` keyed by `key` of each taking: the class of its eighth word for the classes, the class and call site
+/// for the sites, the service (`service_key`) for the services (Sprint 386).
+pub fn request_split_by(takings: &[Taking], key: impl Fn(&Taking) -> u64) -> RequestSplit {
+    let mut split = RequestSplit::default();
+    let mut holdings: Vec<&Taking> = Vec::with_capacity(takings.len());
+    for t in takings {
+        if t.wait_start <= t.taken && t.taken <= t.released {
+            holdings.push(t);
+        } else {
+            split.backward += 1;
+        }
+    }
+    holdings.sort_by_key(|t| t.taken);
+    let (Some(first), Some(last)) = (
+        holdings.iter().map(|t| t.wait_start).min(),
+        holdings.iter().map(|t| t.released).max(),
+    ) else {
+        return split;
+    };
+    split.span = last - first;
+    // the latest release among the holdings up to each, so a search finds the first that may reach a wait's start
+    let reach: Vec<u64> = holdings
+        .iter()
+        .scan(0, |most, t| {
+            *most = (*most).max(t.released);
+            Some(*most)
+        })
+        .collect();
+    for t in &holdings {
+        split
+            .classes
+            .entry(key(t))
+            .or_default()
+            .holds
+            .push(t.released - t.taken);
+    }
+    for t in &holdings {
+        if t.taken == t.wait_start {
+            continue;
+        }
+        let mut by_class: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut covered = 0;
+        let from = reach.partition_point(|r| *r <= t.wait_start);
+        for h in holdings[from..].iter().take_while(|h| h.taken < t.taken) {
+            let overlap = h.released.min(t.taken).saturating_sub(h.taken.max(t.wait_start));
+            if overlap > 0 {
+                *by_class.entry(key(h)).or_default() += overlap;
+                covered += overlap;
+            }
+        }
+        let wait = t.taken - t.wait_start;
+        split.unoverlapped += wait.saturating_sub(covered);
+        for (class, overlap) in by_class {
+            let share = split.classes.entry(class).or_default();
+            share.waits.push(wait);
+            share.overlapped += overlap;
+        }
+    }
+    split
 }
 
 /// One taking of a leaf lock as the timed image wrote it (Sprint 358; `monitor_code::LOCK_AREAS`): virtual-counter
@@ -384,6 +724,13 @@ pub struct Outcome {
     /// neither by the host nor by the vCPU itself, the word read after the take (Sprint 286 for the miss, 294 for the
     /// rest): 0 when each runs under the word, beside the guest's own services, which hold it
     pub served_outside_word: u64,
+    /// judge 3 of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` (Sprint 386, its card M): the host
+    /// requests (`hvc #8`) made with the runtime word held by the requesting vCPU's own owner, by op; equal to the
+    /// `hvc #8` exits while every request is made under the word, and each release card's ops fall to 0
+    pub requests_under_word: BTreeMap<u64, u64>,
+    /// the run's lock's waits and holds by what it served (`GuestLock`, `Held::of`), when the run times its runtime word
+    /// (Sprint 386); empty otherwise
+    pub guest_lock: BTreeMap<String, GuestLockTimes>,
     /// the times the vCPU was resumed through `FLUSH_STUB` after a request split a block, each ending at `hvc #15`
     /// (Sprint 304): equal to `guest.served.splits` at the stop, every split followed by its flush
     pub flushes: u64,
@@ -428,6 +775,8 @@ impl Outcome {
             vm_compile_starts: Vec::new(),
             instructions_at: InstructionsAt::default(),
             served_outside_word: 0,
+            requests_under_word: BTreeMap::new(),
+            guest_lock: BTreeMap::new(),
             flushes: 0,
             locked_steps: 0,
             runs_by_vcpu: Vec::new(),
@@ -449,6 +798,9 @@ impl Outcome {
             *self.exits.entry(number).or_default() += n;
         }
         self.served_outside_word += vcpu.served_outside_word;
+        for (op, n) in vcpu.requests_under_word {
+            *self.requests_under_word.entry(op).or_default() += n;
+        }
         self.flushes += vcpu.flushes;
         self.locked_steps += vcpu.locked_steps;
     }
@@ -867,6 +1219,8 @@ pub struct Records {
     /// (Sprint 346): blocks, installs and bridges are all placed at the one cursor, so [this, cursor) is all that a
     /// publish may need synced; 0 before the first sync, read as the code cache's start
     pub code_synced: u64,
+    /// the runtime word's takings drained from the timing area at exits (Sprint 386; `Guest::drain_runtime_word`)
+    pub word: Drained,
 }
 
 /// The run's shared state: the guest, the host's compiler and the records (Sprint 311).
@@ -886,6 +1240,67 @@ pub struct Shared<'a> {
 pub struct GuestLock<'a> {
     shared: std::sync::Mutex<Shared<'a>>,
     mapping: ConcurrentGuestMemory<'a>,
+    /// when the run times its runtime word (Sprint 386, card M's third measure): each serve's wait for the lock and its
+    /// hold, by what it serves (`Held::of`), taken by the host's clock before the lock, after it and at the guard's drop
+    timing: Option<std::sync::Mutex<BTreeMap<String, GuestLockTimes>>>,
+}
+
+/// `GuestLock`'s waits and holds for one kind of serve, in ns, one a serve (Sprint 386).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuestLockTimes {
+    pub wait_ns: Vec<u64>,
+    pub hold_ns: Vec<u64>,
+}
+
+/// The run's shared state served to one vCPU, the lock held until it is dropped (Sprint 386: the lock's guard, timed in
+/// a timed run). Its kind, named by `of`, is what its times are counted under; "other" until named.
+pub struct Held<'l, 'a> {
+    guard: Option<std::sync::MutexGuard<'l, Shared<'a>>>,
+    lock: &'l GuestLock<'a>,
+    /// the lock's taking, by the host's clock, and the wait before it, when the run times its lock
+    taken: Option<(Instant, u64)>,
+    kind: &'static str,
+    /// a host request's class (`request_class`), named after the kind for `hvc 8`; 0 for none
+    class: u64,
+}
+
+impl<'l, 'a> Held<'l, 'a> {
+    /// The serve's kind, and the request class for `hvc 8`, its times counted under them.
+    pub fn of(mut self, kind: &'static str, class: u64) -> Held<'l, 'a> {
+        self.kind = kind;
+        self.class = class;
+        self
+    }
+}
+
+impl<'a> std::ops::Deref for Held<'_, 'a> {
+    type Target = Shared<'a>;
+    fn deref(&self) -> &Shared<'a> {
+        self.guard.as_ref().expect("a served lock's guard, held until its drop")
+    }
+}
+
+impl<'a> std::ops::DerefMut for Held<'_, 'a> {
+    fn deref_mut(&mut self) -> &mut Shared<'a> {
+        self.guard.as_mut().expect("a served lock's guard, held until its drop")
+    }
+}
+
+impl Drop for Held<'_, '_> {
+    fn drop(&mut self) {
+        let held = self.taken.map(|(at, wait)| (at.elapsed().as_nanos() as u64, wait));
+        drop(self.guard.take()); // the lock let go before its times are kept, under the timing's own lock
+        if let (Some((hold, wait)), Some(timing)) = (held, &self.lock.timing) {
+            let kind = match self.class {
+                0 => self.kind.to_string(),
+                class => format!("{} {}", self.kind, request_class_name(class)),
+            };
+            let mut timing = timing.lock().unwrap_or_else(|e| e.into_inner());
+            let times = timing.entry(kind).or_default();
+            times.wait_ns.push(wait);
+            times.hold_ns.push(hold);
+        }
+    }
 }
 
 /// Held at compile time: the lock is `Sync`, the vCPU threads sharing it by `&` (Sprint 310).
@@ -898,6 +1313,7 @@ impl<'a> GuestLock<'a> {
     pub fn new(guest: &'a mut Guest, host: Option<&'a mut HostCompiler>) -> GuestLock<'a> {
         // SAFETY: the guest's own mapping, writable, live while the borrowed guest is, which outlives the lock
         let mapping = unsafe { ConcurrentGuestMemory::from_raw_parts(guest.memory.as_ptr(), guest.memory.len()) };
+        let timing = guest.time_runtime_word.then(Default::default);
         let shared = Shared {
             guest,
             host,
@@ -906,7 +1322,16 @@ impl<'a> GuestLock<'a> {
         GuestLock {
             shared: std::sync::Mutex::new(shared),
             mapping,
+            timing,
         }
+    }
+
+    /// The serves' waits and holds by kind, when the run timed them; empty otherwise.
+    pub fn times(&self) -> BTreeMap<String, GuestLockTimes> {
+        self.timing
+            .as_ref()
+            .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .unwrap_or_default()
     }
 
     /// The mapping through the view, without the lock, live as long as the guest's borrow.
@@ -918,15 +1343,27 @@ impl<'a> GuestLock<'a> {
     /// host or by that vCPU, before the lock is taken (the guest-memory design's choice 6: the word outermost); then
     /// the guest's `served.vcpu` set to `pages`, so the service reads that vCPU's own words (Sprint 313). A lock its
     /// holder left poisoned by a panic is taken as that holder left it, the panic reported where it happened.
-    pub fn serve(&self, pages: VcpuPages) -> std::sync::MutexGuard<'_, Shared<'a>> {
+    /// The guard is `Held` (Sprint 386), which a timed run times; its kind is "other" until `Held::of` names it.
+    pub fn serve(&self, pages: VcpuPages) -> Held<'_, 'a> {
         let mem = self.view();
         assert!(
             crate::monitor_code::runtime_word_held(mem, crate::monitor_code::vcpu_owner(mem, pages.monitor)),
             "a served exit's lock taken without the runtime word"
         );
+        let before = self.timing.is_some().then(Instant::now);
         let mut held = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = before.map(|b| {
+            let at = Instant::now();
+            (at, (at - b).as_nanos() as u64)
+        });
         held.guest.served.vcpu = pages;
-        held
+        Held {
+            guard: Some(held),
+            lock: self,
+            taken,
+            kind: "other",
+            class: 0,
+        }
     }
 
     /// The shared state outside a served exit, no other thread able to hold the lock (one vCPU, or the threads joined).
@@ -1117,15 +1554,11 @@ impl KernelLock {
 /// (Sprint 362): nothing holding it waits for a word or the run's lock.
 fn turn<'l, 'a>(
     lock: &'l GuestLock<'a>,
-    held: std::sync::MutexGuard<'l, Shared<'a>>,
+    held: Held<'l, 'a>,
     message: crate::turns::Message,
     word: RuntimeWordGuard<'a>,
     outside: &mut u64,
-) -> (
-    std::sync::MutexGuard<'l, Shared<'a>>,
-    RuntimeWordGuard<'a>,
-    Result<(), String>,
-) {
+) -> (Held<'l, 'a>, RuntimeWordGuard<'a>, Result<(), String>) {
     use crate::turns::{Back, Link};
     let mut state = crate::threads::turn_state(held.guest);
     state.clock = crate::threads::counter_now(held.guest);
@@ -1154,7 +1587,7 @@ fn turn<'l, 'a>(
     };
     drop(shared); // `kernel` let go before the word is taken again
     let word = kept.unwrap_or_else(|| take_word_unchecked(lock.view(), pages.monitor, outside));
-    let mut held = lock.serve(pages);
+    let mut held = lock.serve(pages).of("turn back", 0);
     let handed = back.map(|(wake, machine, processes)| {
         if wake {
             crate::host_request::wake_blocked(held.guest);
@@ -1258,7 +1691,9 @@ fn run(
         dispatch_va: guest.code.dispatch_va,
         miss_va: guest.code.miss_va,
         time_runtime_word: guest.time_runtime_word,
+        drain_runtime_word: guest.time_runtime_word && guest.drain_runtime_word,
         compiling: host.is_some(),
+        host_function: function_range(&guest.symbols, "w2m_host"),
     };
     // where vCPU 0 starts: as runtime.Runtime, RSP % 16 == 8; the program's entry in X17; the runtime's entry
     let entry = Entry {
@@ -1308,10 +1743,21 @@ fn run(
                 }
             });
         }
+        // the timing area drained every `DRAIN_PERIOD` as well as at exits (Sprint 386): the game runs stretches of
+        // takings with no exit on any vCPU, past the area's entries; ends when the vCPUs' threads have
+        let (drain_ends, drain_end) = std::sync::mpsc::channel::<()>();
+        let drain = facts.drain_runtime_word.then(|| {
+            let (lock, stopping) = (&lock, &stopping);
+            scope.spawn(move || drain_every_period(lock, stopping, drain_end))
+        });
         let ran = threads
             .into_iter()
             .map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
             .collect();
+        drop(drain_ends); // the drain leaves
+        if let Some(drain) = drain {
+            drain.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
         drop(ended); // the timer leaves
         // the link thread leaves: its flag, then its wake count raised so its wait ends at once
         if let Some(link) = link {
@@ -1327,8 +1773,10 @@ fn run(
     (out.stop, out.stopped_on) = stopping
         .first()
         .unwrap_or_else(|| (Stop::Exit("the run's vCPUs ended with no stop".into()), None));
-    // the records into the outcome, the borrows given back (Sprint 311)
+    // the records into the outcome, the borrows given back (Sprint 311); the run's lock's times first (Sprint 386)
+    out.guest_lock = lock.times();
     let records = lock.into_inner().records;
+    let drained = records.word;
     out.bridged = records.bridged;
     out.blocks = records.blocks;
     out.translations = records.translations;
@@ -1361,6 +1809,11 @@ fn run(
     out.executed = chains.iter().map(|(_, pages)| mem.read_u64(pages.monitor)).sum();
     if guest.time_runtime_word {
         out.runtime_word = read_runtime_word(guest.memory_view()); // Sprint 164: read once, at the stop
+        // the takings drained at exits before the area's last (Sprint 386), in their order
+        let w = &mut out.runtime_word;
+        w.counted += drained.counted;
+        w.lost += drained.lost;
+        w.takings.splice(0..0, drained.takings);
         out.locks = read_locks(guest.memory_view()); // Sprint 358: the leaf locks', with it
     }
     Ok(out)
@@ -1588,7 +2041,7 @@ fn apply_wakes(
             }
             let word = RuntimeWordGuard { mem, took: true };
             {
-                let mut held = lock.serve(VcpuPages::FIRST);
+                let mut held = lock.serve(VcpuPages::FIRST).of("another process's wake", 0);
                 crate::threads::wake_from_another_process(held.guest);
             }
             drop(word); // the lock let go first, the word outermost
@@ -1672,7 +2125,7 @@ fn take_a_thread(
             return Ok(Taken::Ended);
         };
         let (taken, deadline) = {
-            let mut held = lock.serve(place.pages);
+            let mut held = lock.serve(place.pages).of("a thread taken", 0);
             crate::threads::wake_expired(held.guest);
             let mut x = [0u64; 31];
             let taken = crate::threads::take(held.guest, &mut x).map(|t| t.map(|(_, vslot)| (vslot, x)));
@@ -1715,7 +2168,19 @@ struct LoadFacts {
     dispatch_va: u64,
     miss_va: u64,
     time_runtime_word: bool,
+    drain_runtime_word: bool,
     compiling: bool,
+    /// `w2m_host`'s code in the runtime image, [its symbol, the next symbol), for a timed request's call site (Sprint
+    /// 386): an `hvc #8` there is `w2m_host`'s own, called, its site the return address; elsewhere a caller's that
+    /// inlined it, its site the `hvc`
+    host_function: Option<(u64, u64)>,
+}
+
+/// `name`'s code in `symbols`, from its address to the next symbol's above it.
+fn function_range(symbols: &BTreeMap<String, u64>, name: &str) -> Option<(u64, u64)> {
+    let start = *symbols.get(name)?;
+    let end = symbols.values().copied().filter(|a| *a > start).min()?;
+    Some((start, end))
 }
 
 /// One vCPU's run loop, to the run's stop (Sprint 324; reviewer-3's Low 1 at 324): it holds the run's lock by `&`, as
@@ -1735,7 +2200,9 @@ fn vcpu_loop(
         dispatch_va,
         miss_va,
         time_runtime_word,
+        drain_runtime_word,
         compiling,
+        host_function,
     } = facts;
     let pages = place.pages;
     let md = pages.monitor;
@@ -1784,7 +2251,7 @@ fn vcpu_loop(
             let Some(word) = take_word(mem, md, &mut out.served_outside_word, place.stopping) else {
                 return Ok(None);
             };
-            let held = lock.serve(pages);
+            let held = lock.serve(pages).of("turn start", 0);
             let guest = &*held.guest;
             let slice_until = slice_until(guest);
             let (count, limit) = (mem.read_u64(md), mem.read_u64(md + 8));
@@ -1839,7 +2306,7 @@ fn vcpu_loop(
             return Ok(None);
         };
         let served: Result<Result<(), HvError>, Stop> = 'exit: {
-            let mut held = lock.serve(pages);
+            let mut held = lock.serve(pages).of("exit's diagnostics", 0);
             let Shared { guest, host, records } = &mut *held;
             let guest: &mut Guest = guest;
             // the exit ledger's row for the last exit, the count and warp as this exit finds them, before its own
@@ -1860,6 +2327,9 @@ fn vcpu_loop(
                 // the exit counted where the guest's timing reads it, so a taking that spans an exit says so (Sprint 164)
                 let at = LOCK_TIMING + LOCK_EXITS;
                 mem.write_u64(at, mem.read_u64(at) + 1);
+                if drain_runtime_word {
+                    drain_takings(mem, &mut records.word);
+                }
             }
             out.run_ns.push((returned - started).as_nanos() as u64);
             // the exit's kind, named before the service is timed, so the naming is not counted in it (reviewer's
@@ -1960,7 +2430,7 @@ fn vcpu_loop(
                 return Ok(None);
             };
             let written = {
-                let mut held = lock.serve(pages);
+                let mut held = lock.serve(pages).of("hvc 13", 0);
                 let s = &mut *held;
                 let Some(h) = s.host.as_deref_mut() else {
                     unreachable!("a run compiling holds the host's compiler")
@@ -1980,9 +2450,24 @@ fn vcpu_loop(
                 let why = "a run without the host's compiler serves no host request".into();
                 break Stop::HostRequest { op, pc, why };
             }
+            // judge 3 (Sprint 386; card M of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): the request
+            // counted by its op when the word's holder is this vCPU's owner, one load; and in a timed run its class and
+            // call site written to this vCPU's `RUNTIME_REQUEST`, which the taking in hand carries to its entry at its
+            // release
+            let class = request_class(op, mem.read_u64(MONITOR_SIZE + TRANSPORT_OFF + 8));
+            if crate::monitor_code::runtime_word_holder(mem) == crate::monitor_code::vcpu_owner(mem, md) {
+                *out.requests_under_word.entry(op).or_default() += 1;
+                if time_runtime_word {
+                    // the site: `w2m_host`'s return address when the `hvc` is its own, else the `hvc` of the caller
+                    // that inlined it (`runtime.c`'s own services, through `host_call`)
+                    let called = host_function.is_some_and(|(start, end)| (start..end).contains(&(pc - 4)));
+                    let site = if called { vcpu.reg(Reg::X(30))? } else { pc - 4 };
+                    mem.write_u64(md + crate::monitor_code::RUNTIME_REQUEST, request_word(class, site));
+                }
+            }
             // the requests the Rust host serves (`_host_request`, 5244-5256): on at the hvc's return, or the end; the
             // guest's own hold of the word
-            let mut held = lock.serve(pages);
+            let mut held = lock.serve(pages).of("hvc 8", class);
             let Shared { guest, records, .. } = &mut *held;
             let guest: &mut Guest = guest;
             let threads = guest.served.threads.len();
@@ -2077,7 +2562,7 @@ fn vcpu_loop(
             let Some(mut word) = take_word(lock.view(), md, &mut out.served_outside_word, place.stopping) else {
                 return Ok(None);
             };
-            let mut held = lock.serve(pages);
+            let mut held = lock.serve(pages).of("hvc 12", 0);
             let from = crate::threads::current_tid(held.guest);
             let from_vectors = vector_slot(held.guest, from);
             let mut switched = crate::threads::schedule(held.guest, &mut x, bits);
@@ -2147,7 +2632,7 @@ fn vcpu_loop(
                 return Ok(None);
             };
             let stepped = {
-                let mut held = lock.serve(pages);
+                let mut held = lock.serve(pages).of("hvc 10 or 11", 0);
                 let guest = &mut *held.guest;
                 let code = code_at(guest, rip);
                 // a form x86 locks, stepped as a load and a store, with every other vCPU out of guest code from before the
@@ -2203,7 +2688,7 @@ fn vcpu_loop(
             let Some(mut word) = take_word(lock.view(), md, &mut out.served_outside_word, place.stopping) else {
                 return Ok(None);
             };
-            let mut held = lock.serve(pages);
+            let mut held = lock.serve(pages).of("hvc 4", 0);
             let mut from_vectors = None; // the outgoing thread's vector slot, for a park (Sprint 327)
             let switched: Result<Option<Switch>, Stop> = 'slice: {
                 crate::threads::set_budget(held.guest);
@@ -2295,7 +2780,7 @@ fn vcpu_loop(
                 return Ok(None);
             };
             let stop = {
-                let mut held = lock.serve(pages);
+                let mut held = lock.serve(pages).of("hvc 9", 0);
                 let guest = &mut *held.guest;
                 let name = guest
                     .served
@@ -2324,7 +2809,7 @@ fn vcpu_loop(
         let Some(word) = take_word(lock.view(), md, &mut out.served_outside_word, place.stopping) else {
             return Ok(None);
         };
-        let mut held = lock.serve(pages);
+        let mut held = lock.serve(pages).of("hvc 1", 0);
         let Shared { guest, host, records } = &mut *held;
         let guest: &mut Guest = guest;
         let served: Result<u64, Stop> = 'serve: {
@@ -2393,6 +2878,113 @@ fn vcpu_loop(
 mod tests {
     use super::known_block;
     use guest_runtime::layout::{MONITOR_SIZE, RUN_TABLE, TRANSPORT_OFF};
+
+    /// Sprint 386: each request class's name is `runtime.h`'s for its number, the ops of its host and file enums and the
+    /// sub-requests of THREAD, EXCEPTION and KERNEL, read from the header's enums (an item `NAME = N` or the last + 1).
+    #[test]
+    fn request_class_names_are_runtime_hs() {
+        let h = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/guest_runtime/runtime.h"
+        ))
+        .unwrap();
+        let mut values = std::collections::BTreeMap::new();
+        let mut rest = h.as_str();
+        while let Some(at) = rest.find("enum {") {
+            let body = &rest[at + 6..];
+            let end = body.find("};").unwrap();
+            let mut next = 0u64;
+            for line in body[..end].lines() {
+                let code = line.split("/*").next().unwrap();
+                for item in code.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let (name, value) = match item.split_once('=') {
+                        Some((n, v)) => (n.trim(), v.trim().parse::<u64>().unwrap()),
+                        None => (item, next),
+                    };
+                    values.insert(name.to_string(), value);
+                    next = value + 1;
+                }
+            }
+            rest = &body[end..];
+        }
+        let op = |name: &str| {
+            values
+                .get(&format!("W2M_HOST_{name}"))
+                .or_else(|| values.get(&format!("W2M_{name}")))
+                .copied()
+        };
+        let mut named = 0;
+        for n in 1..=33u64 {
+            let name = super::request_class_name(n);
+            if matches!(n, 30 | 31 | 33) {
+                continue;
+            }
+            assert_eq!(op(&name), Some(n), "request class {n}'s name {name}");
+            named += 1;
+        }
+        for (family, op_number) in [("THREAD", 30u64), ("EXCEPTION", 31), ("KERNEL", 33)] {
+            assert_eq!(op(family), Some(op_number), "{family}'s op");
+            for sub in 1..=13u64 {
+                let name = super::request_class_name(super::request_class(op_number, sub));
+                let (_, sub_name) = name.split_once('/').unwrap();
+                match values.get(&format!("W2M_{family}_{sub_name}")) {
+                    Some(&v) => {
+                        assert_eq!(v, sub, "{name}");
+                        named += 1;
+                    }
+                    None => assert_eq!(sub_name, sub.to_string(), "{name}: runtime.h names no such sub-request"),
+                }
+            }
+        }
+        assert_eq!(
+            named,
+            30 + 10 + 2 + 13,
+            "the classes named, every op and sub-request runtime.h has"
+        );
+    }
+
+    /// Sprint 386: the split puts each holding under its last request's class and each wait under the classes of the
+    /// holdings that overlap it, by the ticks each overlaps; the part of a wait no holding overlaps is apart, and a
+    /// taking whose times ran backward is left out.
+    #[test]
+    fn the_split_counts_a_wait_under_the_holdings_it_overlaps() {
+        use super::{Taking, request_split};
+        let taking = |wait_start, taken, released, request| Taking {
+            site: 1,
+            wait_start,
+            taken,
+            released,
+            exits_at_wait_start: 0,
+            exits_at_taken: 0,
+            exits_at_released: 0,
+            request,
+        };
+        let takings = [
+            taking(0, 0, 10, 19),   // VirtualAlloc's request, held 10
+            taking(5, 12, 20, 0),   // waits 7: 5 under the request, 2 under no holding, then holds 8
+            taking(15, 20, 30, 9),  // waits 5, all under class 0
+            taking(18, 30, 31, 0),  // waits 12: 10 under FILE_READ, 2 under class 0
+            taking(40, 39, 50, 19), // ran backward
+        ];
+        let split = request_split(&takings);
+        assert_eq!(split.backward, 1);
+        assert_eq!(split.span, 31);
+        assert_eq!(split.request_holdings(), 2);
+        let share = |class| split.classes[&class].clone();
+        assert_eq!(
+            (share(19).holds, share(19).waits, share(19).overlapped),
+            (vec![10], vec![7], 5)
+        );
+        assert_eq!(
+            (share(9).holds, share(9).waits, share(9).overlapped),
+            (vec![10], vec![12], 10)
+        );
+        assert_eq!(
+            (share(0).holds, share(0).waits, share(0).overlapped),
+            (vec![8, 1], vec![5, 12], 7)
+        );
+        assert_eq!(split.unoverlapped, 2);
+    }
 
     /// Each reason against a second vCPU refused by its own words, and one vCPU allowed whatever holds (Sprint 308); a
     /// child process no reason from Sprint 365, and the instruction clock refused by `instruction_clock_allowed`'s words.

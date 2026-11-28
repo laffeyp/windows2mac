@@ -265,6 +265,18 @@ mod run {
             }
             None => false,
         };
+        // the game's runtime word timed (Sprint 386, card M of docs/design-host-requests-off-the-runtime-word-2026-11-26.md):
+        // its takings drained at exits and split by host request class, and the run's lock timed, written to the JSON
+        // file and a table beside it; a scratch run, its image and monitor code the timed ones, never the gates' run. A
+        // guest's `--runtime-word` is the measure below, taken in place of `--output`'s others
+        let game_word = match (
+            args.iter().any(|a| a == "--game"),
+            args.iter().position(|a| a == "--runtime-word"),
+        ) {
+            (true, Some(i)) if args.len() >= i + 2 => Some(args.drain(i..i + 2).nth(1).unwrap()),
+            (true, Some(_)) => return Err("--runtime-word <json>".into()),
+            _ => None,
+        };
         // a family's start (Sprint 231): the JSON object `family_known` prints in the lookup's column 7
         let family_start = match args.iter().position(|a| a == "--start") {
             Some(i) if args.len() >= i + 2 => {
@@ -400,6 +412,7 @@ mod run {
                     judge: judge.as_deref(),
                     make_cache: make_cache.as_deref(),
                     cache: cache.as_deref(),
+                    word: game_word.as_deref(),
                 },
             );
         }
@@ -1050,6 +1063,237 @@ mod run {
         Ok((file, bytes))
     }
 
+    /// Card M's measures of a timed game run (Sprint 386; `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`
+    /// 347-361), written to `file` as JSON and beside it, `<file>.tsv`, as one row a class: the runtime word's takings
+    /// split by the class of the last host request each holding made (`run::request_split`), a class's busy share its
+    /// holdings' ticks over the takings' span and its p99 wait over the waits that overlap one of its holdings; and the
+    /// run's lock's waits and holds by what it served, a kind's busy share its holds over the run's `seconds`. The same
+    /// split by call site too, rows "site", each class with the runtime function `w2m_host` returned into, named from the
+    /// image's `symbols`. A run whose takings were not all written (`lost`) or ran backward is written, and named on
+    /// stderr.
+    fn write_word_split(
+        root: &Path,
+        file: &str,
+        out: &w2m_vm::run::Outcome,
+        seconds: f64,
+        symbols: &std::collections::BTreeMap<String, u64>,
+        thunks: &std::collections::BTreeMap<u64, String>,
+        on_record: (&str, &str, std::num::NonZeroU64),
+    ) -> Result<Vec<String>, String> {
+        use guest_runtime::layout::RUNTIME_IMAGE_VA;
+        use w2m_vm::record::quantile;
+        use w2m_vm::run::{request_class_name, request_split, request_split_by, service_key, word_class, word_site};
+        let w = &out.runtime_word;
+        let split = request_split(&w.takings);
+        let by_site = request_split_by(&w.takings, |t| word_site(t.request));
+        // by the service whose bridge or C took the word (the card's amendment), named by its thunk
+        let by_service = request_split_by(&w.takings, service_key);
+        let service_named = |tag: u64| match w2m_vm::guest::service_of_tag(tag) {
+            None => "no service (switch, compile, exception entry)".to_string(),
+            Some(thunk) => thunks
+                .get(&thunk)
+                .cloned()
+                .unwrap_or_else(|| format!("thunk {thunk:#x}")),
+        };
+        let mut functions: Vec<(u64, &str)> = symbols.iter().map(|(n, a)| (*a, n.as_str())).collect();
+        functions.sort_unstable();
+        let site_name = |word: u64| {
+            let at = RUNTIME_IMAGE_VA + (word >> 16);
+            let function = match functions.partition_point(|(a, _)| *a <= at) {
+                0 => "?",
+                i => functions[i - 1].1,
+            };
+            format!("{} {function}", request_class_name(word_class(word)))
+        };
+        let ns_per_tick = 1e9 / w2m_vm::host_state::counter_frequency()? as f64;
+        let ns = |ticks: u64| (ticks as f64 * ns_per_tick).round() as u64;
+        let quantiles = |values: &[u64]| {
+            let mut v = values.to_vec();
+            v.sort_unstable();
+            if v.is_empty() {
+                (0, 0)
+            } else {
+                (quantile(&v, 0.5), quantile(&v, 0.99))
+            }
+        };
+        if w.lost > 0 || split.backward > 0 {
+            eprintln!(
+                "w2m-vm: --runtime-word: of {} takings counted, {} not written and {} backward",
+                w.counted, w.lost, split.backward
+            );
+        }
+        let mut tsv = String::from(
+            "# measure\tclass or kind\tholds\thold_ms\tbusy_pct\thold_p50_ns\thold_p99_ns\twaits\twait_p50_ns\t\
+             wait_p99_ns\twait_ms (word: the waits' ticks this class's holdings overlap; lock: every wait's)\n",
+        );
+        let mut classes = Vec::new();
+        let mut sites = Vec::new();
+        let mut services = Vec::new();
+        let span = split.span.max(1);
+        type Naming<'n> = &'n dyn Fn(u64) -> String;
+        let class_name = |class: u64| request_class_name(class);
+        let site_named = |word: u64| if word == 0 { "none".to_string() } else { site_name(word) };
+        let tables: [(&str, &w2m_vm::run::RequestSplit, Naming<'_>); 3] = [
+            ("word", &split, &class_name),
+            ("site", &by_site, &site_named),
+            ("service", &by_service, &service_named),
+        ];
+        for (measure, split, named) in tables {
+            for (class, share) in &split.classes {
+                let held: u64 = share.holds.iter().sum();
+                let (hold_50, hold_99) = quantiles(&share.holds);
+                let (wait_50, wait_99) = quantiles(&share.waits);
+                let name = named(*class);
+                let busy = 100.0 * held as f64 / span as f64;
+                tsv += &format!(
+                    "{measure}\t{name}\t{}\t{:.3}\t{busy:.4}\t{}\t{}\t{}\t{}\t{}\t{:.3}\n",
+                    share.holds.len(),
+                    ns(held) as f64 / 1e6,
+                    ns(hold_50),
+                    ns(hold_99),
+                    share.waits.len(),
+                    ns(wait_50),
+                    ns(wait_99),
+                    ns(share.overlapped) as f64 / 1e6,
+                );
+                let row = serde_json::json!({
+                    "class": name, "number": class, "holdings": share.holds.len(), "hold_ns": ns(held),
+                    "busy_pct": busy, "hold_ns_p50": ns(hold_50), "hold_ns_p99": ns(hold_99),
+                    "waits": share.waits.len(), "wait_ns_p50": ns(wait_50), "wait_ns_p99": ns(wait_99),
+                    "overlapped_ns": ns(share.overlapped),
+                });
+                match measure {
+                    "word" => classes.push(row),
+                    "site" => sites.push(row),
+                    _ => services.push(row),
+                }
+            }
+        }
+        // every taking's wait, whichever holding it overlapped
+        let waits: Vec<u64> = w
+            .takings
+            .iter()
+            .filter(|t| t.taken > t.wait_start)
+            .map(|t| t.taken - t.wait_start)
+            .collect();
+        let (all_50, all_99) = quantiles(&waits);
+        tsv += &format!(
+            "word\tany\t{}\t-\t-\t-\t-\t{}\t{}\t{}\t{:.3}\n",
+            w.takings.len(),
+            waits.len(),
+            ns(all_50),
+            ns(all_99),
+            ns(split.unoverlapped) as f64 / 1e6
+        );
+        // on the record (Sprint 386, the card's Emits): the takings, and the holds and the waits behind them, in total
+        // and by holder as 0.14 admits (E15: a holder on the four hold and wait metrics alone); the rows "total" and
+        // "holder" here hold the same numbers, which `batch_record.rs` holds the stored split to
+        use events::Metric;
+        let (id, application, vcpus) = on_record;
+        let mut lines = Vec::new();
+        let mut line = |holder: Option<events::Holder>, metric: Metric, value: u64, unit: &str| {
+            let slug = holder.map_or("all", |h| h.as_str());
+            let mid = format!("{id}-{}-{slug}", metric.as_str());
+            if let Some(l) =
+                w2m_vm::record::word_measurement_line(vcpus, holder, &mid, metric, value as f64, unit, application)
+            {
+                lines.push(l);
+            }
+        };
+        let holds: Vec<u64> = w.takings.iter().map(|t| t.released - t.taken.min(t.released)).collect();
+        let (hold_all_50, hold_all_99) = quantiles(&holds);
+        line(None, Metric::RuntimeWordTakings, w.counted, "count");
+        line(None, Metric::RuntimeWordHoldNsP50, ns(hold_all_50), "ns");
+        line(None, Metric::RuntimeWordHoldNsP99, ns(hold_all_99), "ns");
+        line(None, Metric::RuntimeWordWaitNsP50, ns(all_50), "ns");
+        line(None, Metric::RuntimeWordWaitNsP99, ns(all_99), "ns");
+        tsv += &format!(
+            "total\tall\t{}\t-\t-\t{}\t{}\t{}\t{}\t{}\t-\n",
+            w.counted,
+            ns(hold_all_50),
+            ns(hold_all_99),
+            waits.len(),
+            ns(all_50),
+            ns(all_99)
+        );
+        let by_holder = request_split_by(&w.takings, w2m_vm::run::holder_key);
+        for (key, share) in &by_holder.classes {
+            let Some(holder) = w2m_vm::run::holder_of_key(*key) else {
+                continue; // the switch stub's takings, no holder the vocabulary names
+            };
+            let (hold_50, hold_99) = quantiles(&share.holds);
+            let (wait_50, wait_99) = quantiles(&share.waits);
+            line(Some(holder), Metric::RuntimeWordHoldNsP50, ns(hold_50), "ns");
+            line(Some(holder), Metric::RuntimeWordHoldNsP99, ns(hold_99), "ns");
+            if !share.waits.is_empty() {
+                line(Some(holder), Metric::RuntimeWordWaitNsP50, ns(wait_50), "ns");
+                line(Some(holder), Metric::RuntimeWordWaitNsP99, ns(wait_99), "ns");
+            }
+            let held: u64 = share.holds.iter().sum();
+            tsv += &format!(
+                "holder\t{}\t{}\t{:.3}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{:.3}\n",
+                holder.as_str(),
+                share.holds.len(),
+                ns(held) as f64 / 1e6,
+                100.0 * held as f64 / span as f64,
+                ns(hold_50),
+                ns(hold_99),
+                share.waits.len(),
+                ns(wait_50),
+                ns(wait_99),
+                ns(share.overlapped) as f64 / 1e6,
+            );
+        }
+        let mut lock = serde_json::Map::new();
+        for (kind, times) in &out.guest_lock {
+            let (wait_50, wait_99) = quantiles(&times.wait_ns);
+            let (hold_50, hold_99) = quantiles(&times.hold_ns);
+            let (wait_total, hold_total): (u64, u64) = (times.wait_ns.iter().sum(), times.hold_ns.iter().sum());
+            let busy = 100.0 * hold_total as f64 / 1e9 / seconds;
+            tsv += &format!(
+                "lock\t{kind}\t{}\t{:.3}\t{busy:.4}\t{hold_50}\t{hold_99}\t{}\t{wait_50}\t{wait_99}\t{:.3}\n",
+                times.hold_ns.len(),
+                hold_total as f64 / 1e6,
+                times.wait_ns.len(),
+                wait_total as f64 / 1e6,
+            );
+            lock.insert(
+                kind.clone(),
+                serde_json::json!({
+                    "serves": times.hold_ns.len(), "hold_ns": hold_total, "busy_pct": busy, "hold_ns_p50": hold_50,
+                    "hold_ns_p99": hold_99, "wait_ns": wait_total, "wait_ns_p50": wait_50, "wait_ns_p99": wait_99,
+                }),
+            );
+        }
+        let under: serde_json::Map<String, serde_json::Value> = out
+            .requests_under_word
+            .iter()
+            .map(|(op, n)| (request_class_name(*op), (*n).into()))
+            .collect();
+        let json = serde_json::json!({
+            "seconds": seconds,
+            "counted": w.counted,
+            "written": w.takings.len(),
+            "lost": w.lost,
+            "counted_in_c": w.counted_in_c,
+            "backward": split.backward,
+            "span_ns": ns(split.span),
+            "unoverlapped_ns": ns(split.unoverlapped),
+            "request_holdings": split.request_holdings(),
+            "hvc_8": out.exits.get(&8).copied().unwrap_or(0),
+            "requests_under_word": under,
+            "classes": classes,
+            "sites": sites,
+            "services": services,
+            "guest_lock": lock,
+        });
+        fs::write(root.join(file), json.to_string()).map_err(|e| format!("{file}: {e}"))?;
+        let beside = format!("{file}.tsv");
+        let tsv = format!("# execution {id}\n{tsv}");
+        fs::write(root.join(&beside), tsv).map_err(|e| format!("{beside}: {e}"))?;
+        Ok(lines)
+    }
+
     /// How a game run is watched beside its record: the exit ledger (Sprint 206), the batch run's end (Sprint 219),
     /// the in-VM compiler timed (Sprint 247), the whole-block judge (Sprint 252).
     struct GameOptions<'a> {
@@ -1063,6 +1307,8 @@ mod run {
         judge: Option<&'a str>,
         make_cache: Option<&'a str>,
         cache: Option<&'a str>,
+        /// the runtime word's timing's file (Sprint 386)
+        word: Option<&'a str>,
     }
 
     fn game(
@@ -1082,6 +1328,7 @@ mod run {
             judge,
             make_cache,
             cache,
+            word,
         } = options;
         let root = root();
         let started = Instant::now();
@@ -1108,6 +1355,7 @@ mod run {
         start.program_path = Some(directory.join(program));
         start.time_compile = time_compile;
         start.instructions_at_compile = instructions_at_compile;
+        start.time_runtime_word = word.is_some();
         // the translation cache (Sprint 257): a miss in its image's range goes to the host, which installs from it
         if cache.is_some() {
             let image = loaded
@@ -1128,6 +1376,8 @@ mod run {
         }
         // the depot mounted read-only, as `run_frontier.py` 268 makes it (Sprint 204)
         guest.served.files = Some(w2m_vm::file_bridge::FileBridge::new(directory, true, None)?);
+        // the game's takings outnumber the timing area's entries: drained at exits (Sprint 386)
+        guest.drain_runtime_word = word.is_some();
         if let Some(path) = ledger {
             guest.exit_ledger = Some(ledger_at(&root, &root.join(path))?);
         }
@@ -1206,6 +1456,15 @@ mod run {
         for (number, n) in &out.exits {
             tsv += &format!("hvc {number}\t{n}\n");
         }
+        // judge 3 (Sprint 386, card M of docs/design-host-requests-off-the-runtime-word-2026-11-26.md): the host requests
+        // made with the runtime word held by the requesting vCPU, by op, which `batch_run.rs` holds to the `hvc 8` exits
+        // while every request is made under the word
+        for (op, n) in &out.requests_under_word {
+            tsv += &format!(
+                "requests under the word, {}\t{n}\n",
+                w2m_vm::run::request_class_name(*op)
+            );
+        }
         // the model steps of a locked form, each with every other vCPU stopped (Sprint 331; precondition 8)
         tsv += &format!("model steps of a locked form\t{}\n", out.locked_steps);
         for (name, n) in &out.counts {
@@ -1274,6 +1533,24 @@ mod run {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         let stop = stop_name(&out.stop);
+        // card M's measures (Sprint 386): the split beside the run, its totals and holders on the record
+        let word_lines = match word {
+            Some(file) => {
+                let seconds = started.elapsed().as_secs_f64();
+                let application = w2m_vm::record::application_profile(&stem, &subject);
+                let on = std::num::NonZeroU64::new(u64::from(vcpus)).ok_or("--vcpus 0")?;
+                write_word_split(
+                    &root,
+                    file,
+                    &out,
+                    seconds,
+                    &guest.symbols,
+                    &guest.served.thunks,
+                    (&id, &application, on),
+                )?
+            }
+            None => Vec::new(),
+        };
         // the in-VM compiler's time (Sprint 247) and how it bunches (Sprint 248), when the monitor code timed its calls:
         // ticks over the counter's frequency; a timed run that compiled blocks and summed no tick is named, not
         // recorded as no time
@@ -1365,6 +1642,11 @@ mod run {
             // the count on the record above one vCPU, absent on one as before (Sprint 367)
             vcpus: std::num::NonZeroU64::new(u64::from(vcpus)).filter(|n| n.get() > 1),
         });
+        // the runtime word's lines before the execution's completion, which closes the record's measurements (Sprint 386)
+        let mut record = record;
+        let completed = record.pop();
+        record.extend(word_lines);
+        record.extend(completed);
         let mut stdout = io::stdout().lock();
         for line in record {
             writeln!(stdout, "{line}").map_err(|e| e.to_string())?;

@@ -38,6 +38,7 @@ fi
 timed=
 counted=
 cache=
+word=
 vcpus=1
 while [ $# -gt 0 ]; do
   case $1 in
@@ -48,9 +49,16 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "batch-run-record.sh: --vcpus <count>" >&2; exit 2; }
       case $2 in ''|*[!0-9]*|0*) echo "batch-run-record.sh: --vcpus $2 is not a count of 1 or more" >&2; exit 2 ;; esac
       vcpus=$2; shift 2 ;;
-    *) echo "batch-run-record.sh: $1 is none of --time-compile, --instructions-at-compile, --cache, --vcpus" >&2; exit 2 ;;
+    --runtime-word) word=--runtime-word; shift ;;
+    *) echo "batch-run-record.sh: $1 is none of --time-compile, --instructions-at-compile, --cache, --vcpus, --runtime-word" >&2; exit 2 ;;
   esac
 done
+# card M's measuring run (Sprint 386): the runtime word timed and split, its file named by the record's directory,
+# build/batch_run/runtime-word-<record>.json and its .tsv, the split's totals by holder on the record as
+# MEASUREMENT_RECORDED; a scratch image and monitor code, never the gates' run
+if [ -n "$word" ]; then
+  word="--runtime-word build/batch_run/runtime-word-$(basename "$root").json"
+fi
 # a timed run measures the one-vCPU run the gates judge; the run on several vCPUs is judged, not timed
 if [ "$vcpus" -gt 1 ] && [ -n "$timed$counted$cache" ]; then
   echo "batch-run-record.sh: --vcpus $vcpus is run with none of --time-compile, --instructions-at-compile, --cache" >&2
@@ -82,13 +90,13 @@ load=$(sysctl -n vm.loadavg | tr -d '{}' | awk '{ printf "%.2f %.2f %.2f", $1, $
 qos=$(target/release/w2m-vm --qos-class)
 file=harness/.w2m-vm-game-$$.toml
 trap 'rm -f "$file"' EXIT
-flags="$timed${counted:+ $counted}${cache:+ --cache $cache}${several:+ $several}"
+flags="$timed${counted:+ $counted}${cache:+ --cache $cache}${several:+ $several}${word:+ $word}"
 flags=${flags# }
-awk -v load="$load" -v busy="$busy" -v other="$other" -v qos="$qos" -v timed="$timed" -v counted="$counted" -v cache="$cache" -v flags="$flags" -v vcpus="$vcpus" '
+awk -v load="$load" -v busy="$busy" -v other="$other" -v qos="$qos" -v timed="$timed" -v counted="$counted" -v cache="$cache" -v flags="$flags" -v vcpus="$vcpus" -v word="$word" '
   flags != "" && /^command = \["sh", "-c", "exec \.\.\/scripts\/sign_and_run\.sh \.\.\/target\/release\/w2m-vm --game / {
     sub(/"\]$/, " " flags "\"]")
-    if (timed != "" || vcpus > 1) sub(/ --judge-blocks [^ "]*/, "")
-    if (timed != "" || vcpus > 1) sub(/ --exit-ledger [^ "]*/, "")
+    if (timed != "" || vcpus > 1 || word != "") sub(/ --judge-blocks [^ "]*/, "")
+    if (timed != "" || vcpus > 1 || word != "") sub(/ --exit-ledger [^ "]*/, "")
   }
   # the run on several vCPUs writes its stop, its companions and its output beside those of the one-vCPU run, and
   # its baseline names its vCPUs
@@ -108,6 +116,7 @@ awk -v load="$load" -v busy="$busy" -v other="$other" -v qos="$qos" -v timed="$t
     if (counted != "") print "instructions_at_compile = \"the instructions retired at each in-VM compile and install written by the monitor code (--instructions-at-compile)\""
     if (cache != "") print "translation_cache = \"UnityPlayer.dll'"'"'s blocks installed by the host from " cache " (--cache)\""
     if (vcpus > 1) print "vcpus = \"" vcpus " (w2m-vm --vcpus " vcpus "), on the wall clock; no exit ledger and no block judge, which read every exit in order\""
+    if (word != "") print "runtime_word = \"the runtime word timed in the timed image and monitor code, its takings split by holder, host request class and service (" word "; Sprint 386, card M); a scratch run, never the gates run\""
   }' harness/w2m-vm-game.toml > "$file"
 if [ -n "$flags" ] && ! grep -q -- " $flags\"]\$" "$file"; then
   echo "batch-run-record.sh: the run file's w2m-vm command did not take $flags" >&2
@@ -127,3 +136,9 @@ if [ "$vcpus" -gt 1 ] && { grep -q -- '--exit-ledger\|--judge-blocks' "$file" ||
   exit 2
 fi
 uv run substrate run --file "$file" --root "$root" --strict
+# the measuring run's split kept with its record (Sprint 386): in the record's sidecar directory, which substrate keeps
+# off the bus and out of the record's frames, CRC and replay (substrate src/substrate/record/sidecar.py)
+if [ -n "$word" ]; then
+  mkdir -p "$root/sidecar"
+  cp "build/batch_run/runtime-word-$(basename "$root").json.tsv" "$root/sidecar/runtime-word.tsv"
+fi

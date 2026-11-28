@@ -190,6 +190,33 @@ fn the_batch_run_and_the_guests_stop_where_held() {
     );
 }
 
+/// Sprint 386, judge 3 of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` (its card M): the batch run's
+/// host requests made with the runtime word held by the requesting vCPU, the stop file's rows "requests under the word,
+/// <op>", sum to its `hvc 8` exits, on one vCPU and on two, every request being made under the word until the release
+/// cards; a release card's ops then fall out of the sum, and the card that releases them rewrites this judge.
+#[test]
+fn every_host_request_of_the_batch_run_is_made_under_the_word() {
+    let root = root();
+    for stop in [STOP, STOP_TWO_VCPUS] {
+        let Some(game) = written(&root, stop) else {
+            continue;
+        };
+        let count = |prefix: &str| -> u64 {
+            game.lines()
+                .filter(|l| l.starts_with(prefix))
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(_, n)| n.parse::<u64>().unwrap())
+                .sum()
+        };
+        let (under, exits) = (count("requests under the word, "), count("hvc 8\t"));
+        assert!(exits > 0, "build/batch_run/{stop}: no hvc 8 exit");
+        assert_eq!(
+            under, exits,
+            "build/batch_run/{stop}: the host requests made under the runtime word against its hvc 8 exits"
+        );
+    }
+}
+
 /// The (row, column) cells at which the Python's own runs of the same code differ (Sprint 194; reviewer-2's Medium 2
 /// of its review of 190-192): GetFileAttributesExW's a4-a7 at rows 426 and 438, a FILETIME the call leaves on the stack.
 fn varying(root: &Path) -> Vec<(usize, usize)> {

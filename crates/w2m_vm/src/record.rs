@@ -540,6 +540,41 @@ pub fn lock_measurement_line(
     })
 }
 
+/// The four metrics a MEASUREMENT_RECORDED may carry a `holder` on, and no other (E15, 0.13 P29).
+pub const HOLDER_METRICS: [events::Metric; 4] = [
+    events::Metric::RuntimeWordHoldNsP50,
+    events::Metric::RuntimeWordHoldNsP99,
+    events::Metric::RuntimeWordWaitNsP50,
+    events::Metric::RuntimeWordWaitNsP99,
+];
+
+/// A runtime word's MEASUREMENT_RECORDED line of a run on `vcpus` vCPUs, with what the word was held for (Sprint 386,
+/// card M of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): None for a metric not among
+/// `HOLDER_METRICS` given a holder, which E15 forbids; with no holder, `measurement_line_on`'s line.
+pub fn word_measurement_line(
+    vcpus: std::num::NonZeroU64,
+    holder: Option<events::Holder>,
+    measurement_id: &str,
+    metric: events::Metric,
+    value: f64,
+    unit: &str,
+    application: &str,
+) -> Option<String> {
+    (holder.is_none() || HOLDER_METRICS.contains(&metric)).then(|| {
+        measurement_held(
+            measurement_id,
+            metric,
+            value,
+            unit,
+            application,
+            None,
+            Some(vcpus),
+            None,
+            holder,
+        )
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn measurement(
     measurement_id: &str,
@@ -550,6 +585,31 @@ fn measurement(
     variant: Option<&str>,
     vcpus: Option<std::num::NonZeroU64>,
     lock: Option<events::Lock>,
+) -> String {
+    measurement_held(
+        measurement_id,
+        metric,
+        value,
+        unit,
+        application,
+        variant,
+        vcpus,
+        lock,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measurement_held(
+    measurement_id: &str,
+    metric: events::Metric,
+    value: f64,
+    unit: &str,
+    application: &str,
+    variant: Option<&str>,
+    vcpus: Option<std::num::NonZeroU64>,
+    lock: Option<events::Lock>,
+    holder: Option<events::Holder>,
 ) -> String {
     harness_line(&events::MeasurementRecorded {
         measurement_id: Id::new(measurement_id).expect("not empty"),
@@ -563,7 +623,8 @@ fn measurement(
         destination_profile_id: Id::new("w2m-vm").expect("not empty"),
         variant: variant.map(str::to_string),
         vcpus: vcpus.map(|n| HarnessU64::new(n.get()).expect("a vCPU count below 2^53")),
-        holder: None,
+        // what the runtime word was held for, on E15's four metrics alone (`word_measurement_line`, Sprint 386)
+        holder,
         // a leaf lock (0.14, P31) only on `lock_measurement_line`'s five metrics (E16); `measurement_line` and
         // `measurement_line_on` measure the run and the runtime word
         lock,
