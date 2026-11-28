@@ -29,6 +29,15 @@ word, split by the host request class held when it waits.
   another vCPU's holding of class X counts under X; every vCPU reads the one virtual counter.
 - **`GuestLock`'s hold and wait**: the host's clock read before `serve`'s lock, after it and at the guard's drop, by
   exit kind and, for `hvc #8`, by op, on the record beside `turn_start_ns`.
+- **The critical sections', SRW locks' and condition variables' holds of the word** (amended at grading, reviewer-4's
+  sixty-fourth review, Medium 1). The Decision "G3 met at Sprint 368, and the order after it" (BLACKBOARD 365) orders
+  "C2's measuring card (which also times the critical sections', SRW locks' and condition variables' holds of the
+  word)" and places "the design of the critical sections, SRW locks and condition variables keyed by guest address"
+  by that measurement. So on the same two-vCPU runs: the runtime word's takings by the services of those classes
+  (EnterCriticalSection, LeaveCriticalSection, TryEnterCriticalSection, AcquireSRWLock*, ReleaseSRWLock*,
+  SleepConditionVariable*, WakeConditionVariable* and their kin, whichever the game calls), their holds and the waits
+  they cause on other vCPUs, split as the host-request classes are, by service; the card states where that design
+  falls in the measured order.
 - **The measurement's use**: the release cards of the design (card 4 first, then the others) are ordered by the
   measured wait, largest first, every one built (the Decision "Every C2 card is built; the measurement sets their
   order"); this card states the order the measurement gives and names the classes the two-vCPU runs show waiting at
