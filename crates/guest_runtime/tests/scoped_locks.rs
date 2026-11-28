@@ -386,9 +386,18 @@ fn next_call(t: &[Token], from: usize, to: usize) -> Option<&str> {
         .map(|k| t[k].text.as_str())
 }
 
-/// What the five files' text breaks of the rules above, each as "file:line: what: the line", and each named early
-/// release with the call that follows it in its block, "file:line: lock, before call".
-fn judge(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+/// The function a call in `file` names: one of `file`'s own, else runtime.h's, else another file's non-static one.
+fn resolve_in(funcs: &[Function], header: Option<usize>, file: usize, name: &str) -> Option<usize> {
+    let at = |pred: &dyn Fn(&Function) -> bool| funcs.iter().position(|g| g.name == name && pred(g));
+    at(&|g| g.file == file)
+        .or_else(|| at(&|g| Some(g.file) == header))
+        .or_else(|| at(&|g| !g.is_static))
+}
+
+/// The files' tokens, their functions, and the leaf locks each function must hold on entry: a static function's, the
+/// intersection over its calls of the locks armed at each, to a fixed point from all of them down; a non-static
+/// function's, none, since a caller outside the files may hold nothing.
+fn held_on_entry(sources: &[(&str, &str)]) -> (Vec<Vec<Token>>, Vec<Function>, Vec<BTreeSet<String>>) {
     let toks: Vec<Vec<Token>> = sources.iter().map(|(_, text)| tokens(&code_of(text))).collect();
     let funcs: Vec<Function> = toks
         .iter()
@@ -396,31 +405,7 @@ fn judge(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
         .flat_map(|(file, t)| functions(file, t))
         .collect();
     let header = sources.iter().position(|(name, _)| *name == "runtime.h");
-    let resolve = |file: usize, name: &str| -> Option<usize> {
-        let at = |pred: &dyn Fn(&Function) -> bool| funcs.iter().position(|g| g.name == name && pred(g));
-        at(&|g| g.file == file)
-            .or_else(|| at(&|g| Some(g.file) == header))
-            .or_else(|| at(&|g| !g.is_static))
-    };
     let full: BTreeSet<String> = LEAVES.iter().map(|l| l.to_string()).collect();
-    // what each function may hold on entry: the union over its calls' armed locks, to a fixed point
-    let mut may = vec![BTreeSet::new(); funcs.len()];
-    loop {
-        let mut changed = false;
-        for (k, f) in funcs.iter().enumerate() {
-            for c in walk(&toks[f.file], f, &may[k].clone()).0 {
-                if let Some(g) = resolve(f.file, &c.name) {
-                    for lock in c.armed {
-                        changed |= may[g].insert(lock);
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // what each function must hold on entry: a static function's, the intersection over its calls, from all down
     let mut must: Vec<BTreeSet<String>> = funcs
         .iter()
         .map(|f| if f.is_static { full.clone() } else { BTreeSet::new() })
@@ -429,7 +414,7 @@ fn judge(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
         let mut met: Vec<Option<BTreeSet<String>>> = vec![None; funcs.len()];
         for (k, f) in funcs.iter().enumerate() {
             for c in walk(&toks[f.file], f, &must[k]).0 {
-                if let Some(g) = resolve(f.file, &c.name) {
+                if let Some(g) = resolve_in(&funcs, header, f.file, &c.name) {
                     met[g] = Some(match met[g].take() {
                         None => c.armed,
                         Some(s) => s.intersection(&c.armed).cloned().collect(),
@@ -452,6 +437,107 @@ fn judge(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
             break;
         }
         must = next;
+    }
+    (toks, funcs, must)
+}
+
+/// The APC queue's state in sync_objects.c (Sprint 370, held from Sprint 385): its entries, their count, and the
+/// counter that orders their queuing. Each is `sync_lock`'s.
+const APC_QUEUE: [&str; 3] = ["apcs", "napcs", "apc_seq"];
+
+/// The functions that read the queue's state with no lock, by name, each with its reason.
+const APC_QUEUE_UNLOCKED: [(&str, &str); 1] = [(
+    "w2m_apcs_queued",
+    "a relaxed load of napcs alone, to see whether any entry exists: a thread end's first look (w2m_apcs_ended), and \
+     only there, since an entry missed there leaves no thread asleep past its APC: the end and another thread's \
+     QueueUserAPC to it each hold the runtime word, and a thread queues to itself only while it runs; SleepEx's first \
+     look, the tag's second use, removed in Sprint 385 (every alertable sleep checks the queue under sync_lock)",
+)];
+
+/// Every read or write of the APC queue's state in a function of `file` where `sync` is not held: not by a guard in an
+/// enclosing block (with no early release since), and not on entry by every caller (`held_on_entry`), outside the
+/// functions `APC_QUEUE_UNLOCKED` names; each as "file:line: function name: the line". A member named like a field
+/// (`x.apcs`, `x->napcs`) is not the queue's.
+fn apc_queue_outside_sync(sources: &[(&str, &str)], file: &str) -> Vec<String> {
+    let (toks, funcs, must) = held_on_entry(sources);
+    let Some(index) = sources.iter().position(|(name, _)| *name == file) else {
+        return vec![format!("{file}: not among the files read")];
+    };
+    let (t, text) = (&toks[index], sources[index].1);
+    let mut found = Vec::new();
+    for (k, f) in funcs.iter().enumerate().filter(|(_, f)| f.file == index) {
+        if APC_QUEUE_UNLOCKED.iter().any(|(name, _)| *name == f.name) {
+            continue;
+        }
+        let mut stack = vec![Frame {
+            guards: Vec::new(),
+            released: Vec::new(),
+            close: f.close,
+        }];
+        let mut i = f.open + 1;
+        while i < f.close {
+            let tok = t[i].text.as_str();
+            let next = |n: usize| t.get(i + n).map_or("", |x| x.text.as_str());
+            if matches!(tok, "W2M_HELD" | "W2M_LET_GO_EARLY") && next(1) == "(" && is_word(next(2)) && next(3) == ")" {
+                let top = stack.len() - 1;
+                if tok == "W2M_HELD" {
+                    stack[top].guards.push(next(2).to_string());
+                } else {
+                    stack[top].released.push(next(2).to_string());
+                }
+                i += 4;
+                continue;
+            }
+            match tok {
+                "{" => stack.push(Frame {
+                    guards: Vec::new(),
+                    released: Vec::new(),
+                    close: closing(t, i),
+                }),
+                "}" => {
+                    stack.pop();
+                }
+                _ if APC_QUEUE.contains(&tok) => {
+                    let member = i > 0 && (t[i - 1].text == "." || (t[i - 1].text == ">" && t[i - 2].text == "-"));
+                    if !member && !armed(&stack, &must[k]).contains("sync") {
+                        let n = t[i].line;
+                        found.push(format!(
+                            "{file}:{n}: {} {tok}: {}",
+                            f.name,
+                            text.lines().nth(n - 1).unwrap_or("").trim()
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    found
+}
+
+/// What the five files' text breaks of the rules above, each as "file:line: what: the line", and each named early
+/// release with the call that follows it in its block, "file:line: lock, before call".
+fn judge(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let (toks, funcs, must) = held_on_entry(sources);
+    let header = sources.iter().position(|(name, _)| *name == "runtime.h");
+    let resolve = |file: usize, name: &str| resolve_in(&funcs, header, file, name);
+    // what each function may hold on entry: the union over its calls' armed locks, to a fixed point
+    let mut may = vec![BTreeSet::new(); funcs.len()];
+    loop {
+        let mut changed = false;
+        for (k, f) in funcs.iter().enumerate() {
+            for c in walk(&toks[f.file], f, &may[k].clone()).0 {
+                if let Some(g) = resolve(f.file, &c.name) {
+                    for lock in c.armed {
+                        changed |= may[g].insert(lock);
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
     }
     let (mut found, mut early) = (Vec::new(), Vec::new());
     for (k, f) in funcs.iter().enumerate() {
@@ -597,6 +683,135 @@ fn the_runtime_cs_locks_are_released_only_by_their_guards() {
         });
         assert!(defined, "no guard's end {end}");
     }
+}
+
+/// The APC queue's state is read and written only under `sync_lock` (Sprint 385; reviewer-4's forty-fourth review,
+/// card 385's amendment): the append in QueueUserAPC and SetWaitableTimer, the take and the removal in the waits, the
+/// drop at a thread's end, each in a scope that holds `W2M_HELD(sync)` or in a static function every caller of which
+/// holds it; `APC_QUEUE_UNLOCKED` names the one unlocked read. The 10,000-APC guest (`run_loop.rs`
+/// `the_apc_guest_delivers_every_apc_fifo_each_wait_192_on_one_vcpu_and_two`) cannot hold this: with the append taken outside the
+/// lock it passed 126 runs of 126, appends falling microseconds apart on the host's requests. This test names the
+/// function.
+#[test]
+fn the_apc_queue_is_read_and_written_only_under_the_sync_objects_lock() {
+    let texts: Vec<(&str, String)> = FILES
+        .iter()
+        .map(|f| {
+            (
+                *f,
+                std::fs::read_to_string(root().join("tools/guest_runtime").join(f)).unwrap(),
+            )
+        })
+        .collect();
+    let sources: Vec<(&str, &str)> = texts.iter().map(|(f, t)| (*f, t.as_str())).collect();
+    assert_eq!(apc_queue_outside_sync(&sources, "sync_objects.c"), Vec::<String>::new());
+    // the queue is there to be held: each of its fields is read inside a function of sync_objects.c
+    let (toks, funcs, _) = held_on_entry(&sources);
+    let index = FILES.iter().position(|f| *f == "sync_objects.c").unwrap();
+    let mut readers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for f in funcs.iter().filter(|f| f.file == index) {
+        for tok in &toks[index][f.open..f.close] {
+            if let Some(field) = APC_QUEUE.iter().find(|q| **q == tok.text) {
+                readers.entry(*field).or_default().insert(f.name.as_str());
+            }
+        }
+    }
+    for field in APC_QUEUE {
+        println!("{field}: {:?}", readers.get(field));
+        assert!(
+            readers.contains_key(field),
+            "no function of sync_objects.c reads {field}"
+        );
+    }
+}
+
+/// The runtime word spans a thread's end from its APCs' drop to the host's THREAD_END (Sprint 385; reviewer-4, at
+/// grading): QueueUserAPC to another thread reads the thread's end, queues and readies it in one holding of the word,
+/// trusting that the end cannot fall between its read and its queue. W2mThreadEnd's bridge holds the word for the whole
+/// call: its lock class is the runtime word in every clock mode, and the bridge of that class takes the word before
+/// its call and lets it go after (`crates/w2m_vm/src/guest.rs` `bridge_words`, `word` and `take_runtime` /
+/// `release_runtime`); inside it the C's own takes find the word held and let go nothing (`runtime.c`
+/// `w2m_take_runtime_word` answering 0, `w2m_let_runtime_word_go(0)` storing nothing). Held here: the class, the
+/// order of `w2m_apcs_ended` before `host(W2M_THREAD_END, ...)` in `threads.c`'s `k32_W2mThreadEnd`, and no release by
+/// hand of any lock between them there (the five files' guards are `the_runtime_cs_locks_are_released_only_by_their_guards`'s).
+#[test]
+fn the_runtime_word_spans_a_threads_end_from_its_apcs_drop_to_the_hosts_end() {
+    let texts = guest_runtime::texts(&root()).unwrap();
+    let all = guest_runtime::services::services(&texts).unwrap();
+    let end = all
+        .iter()
+        .find(|s| s.name == "W2mThreadEnd")
+        .expect("W2mThreadEnd is a service");
+    for mode in [0, guest_runtime::services::HOST_CLOCK_MODE, 2] {
+        assert_eq!(
+            end.lock_in(mode),
+            guest_runtime::services::Lock::RuntimeWord,
+            "W2mThreadEnd's bridge in clock mode {mode} does not hold the runtime word"
+        );
+    }
+    let text = std::fs::read_to_string(root().join("tools/guest_runtime/threads.c")).unwrap();
+    let t = tokens(&code_of(&text));
+    let f = functions(0, &t)
+        .into_iter()
+        .find(|f| f.name == "k32_W2mThreadEnd")
+        .expect("threads.c defines k32_W2mThreadEnd");
+    let body = &t[f.open + 1..f.close];
+    let call = |name: &str| (0..body.len()).find(|&k| body[k].text == name && body[k + 1].text == "(");
+    let dropped = call("w2m_apcs_ended").expect("k32_W2mThreadEnd calls w2m_apcs_ended");
+    let host_end = (0..body.len())
+        .find(|&k| body[k].text == "host" && body[k + 1].text == "(" && body[k + 2].text == "W2M_THREAD_END")
+        .expect("k32_W2mThreadEnd asks the host's THREAD_END");
+    assert!(
+        dropped < host_end,
+        "k32_W2mThreadEnd drops its APCs after the host's THREAD_END"
+    );
+    let between: Vec<String> = body[dropped..host_end]
+        .iter()
+        .enumerate()
+        .filter(|(k, tok)| {
+            RELEASES.contains(&tok.text.as_str())
+                || TAKES.contains(&tok.text.as_str())
+                || (matches!(tok.text.as_str(), "W2M_LET_GO_EARLY" | "W2M_LET_GO_BEFORE_STOP")
+                    && body.get(dropped + k + 2).is_some_and(|x| x.text == "runtime_word"))
+        })
+        .map(|(_, tok)| format!("threads.c:{}: {}", tok.line, tok.text))
+        .collect();
+    assert_eq!(
+        between,
+        Vec::<String>::new(),
+        "a lock taken or let go by hand between the APCs' drop and THREAD_END"
+    );
+}
+
+/// The queue judge's own cases: an append outside the guard named by its function, one under it passed, a static
+/// helper whose every caller holds the lock passed, and one called once without it named.
+#[test]
+fn the_queue_judge_names_an_access_outside_the_sync_lock() {
+    let prelude = "static int hold_sync(void) { return 1; }\n\
+                   static void let_sync_go(void) { }\n\
+                   static void sync_guard_end(int *held) { if (*held) let_sync_go(); }\n";
+    let one = |body: &str| apc_queue_outside_sync(&[("x.c", &format!("{prelude}{body}"))], "x.c");
+    let outside = "u64 q(void) {\n    apcs[napcs] = 1;\n    return 0;\n}\n";
+    assert_eq!(
+        one(outside),
+        vec![
+            "x.c:5: q apcs: apcs[napcs] = 1;".to_string(),
+            "x.c:5: q napcs: apcs[napcs] = 1;".to_string()
+        ]
+    );
+    let held = "u64 q(void) {\n    {\n        W2M_HELD(sync);\n        apcs[napcs] = 1;\n    }\n    return 0;\n}\n";
+    assert!(one(held).is_empty(), "an append under the guard");
+    let helper = "static void drop(void) {\n    napcs--;\n}\nu64 q(void) {\n    W2M_HELD(sync);\n    drop();\n    return 0;\n}\n";
+    assert!(
+        one(helper).is_empty(),
+        "a static helper every caller of which holds the lock"
+    );
+    let loose = format!("{helper}u64 r(void) {{\n    drop();\n    return 0;\n}}\n");
+    assert_eq!(one(&loose), vec!["x.c:5: drop napcs: napcs--;".to_string()]);
+    let after = "u64 q(void) {\n    W2M_HELD(sync);\n    W2M_LET_GO_EARLY(sync);\n    apc_seq++;\n    return w2m_logged(1, 2, 3);\n}\n";
+    assert_eq!(one(after), vec!["x.c:7: q apc_seq: apc_seq++;".to_string()]);
+    let member = "u64 q(struct s *p) {\n    return p->napcs;\n}\n";
+    assert!(one(member).is_empty(), "a member named like a field");
 }
 
 /// The judge's own cases: what it names and what it passes.

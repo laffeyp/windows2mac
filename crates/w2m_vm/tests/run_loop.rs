@@ -2050,6 +2050,91 @@ fn the_lost_wakeup_guest_ends_inside_its_limit_on_two_vcpus() {
     );
 }
 
+/// What `tests/data/timed_waits/apc_delivery` prints when every APC is delivered as the queue's design says (Sprint 385).
+const APC_DELIVERY_OUTPUT: &str = "end: order 123 inner 258 wait 192 calls 3\nsleep: 192 calls 1 early 1\n\
+                                   flood: delivered 10000 out_of_order 0 not_192 0 queue_failed 0\n";
+
+/// The APC guest's instruction limit (Sprint 385): about ten times its runs' count, so a run that loses an APC between
+/// the worker's check of its queue and its park, which leaves the worker waiting with no deadline, stops as a deadlock
+/// or at the limit, never at ExitProcess.
+const APC_DELIVERY_LIMIT: u64 = 2_500_000;
+
+/// Sprint 385 (reviewer-4's forty-fourth review, taken into card 370 and resumed in card 385): the APC queue's delivery,
+/// w2m only. `tests/data/timed_waits/apc_delivery` holds (a) the wait's end order: an alertable wait that takes a due
+/// APC clears its state, runs every due routine in FIFO order, one queued by a routine among them, and only then answers
+/// WAIT_IO_COMPLETION (192): "order 123", the routines' order; "inner 258", the first routine's unalertable 20 ms wait
+/// timing out, which it cannot if the outer INFINITE wait's deadline is left in the thread's scratch; "wait 192 calls 3",
+/// the outer wait's answer with the three routines run before it. Then an alertable SleepEx(5000) begun with nothing
+/// queued, one APC queued to it once asleep: "sleep: 192 calls 1 early 1", the routine run and the sleep ended in under
+/// 1000 ms (Microsoft Learn, SleepEx). And (b) the flood: 10,000 APCs queued by the main
+/// thread to a worker looping in alertable INFINITE waits, at most 32 outstanding, on two vCPUs each thread on its own,
+/// every one delivered once, in the order queued, every wait answering 192. One run on one vCPU and 20 on two, each held
+/// to ExitProcess and `APC_DELIVERY_OUTPUT` inside `APC_DELIVERY_LIMIT` instructions and 60 s, the two-vCPU runs to
+/// both vCPUs having run; the failed runs are counted before the assertion, so a plant's result says in how many of 21
+/// it failed.
+///
+/// It does not hold the queue's lock. With QueueUserAPC's append taken outside `sync` (card 385's plant 4) it passed
+/// 126 runs of 126, six of its runs of 21, 10,000 appends a run: its two-vCPU runs split about [10,050, 60] across the
+/// vCPUs, the producer never filling its window, each QueueUserAPC to another thread making two host requests (the
+/// thread's exit code and the clock), so the two unlocked stores never met the worker's take. The lock is held by
+/// `crates/guest_runtime/tests/scoped_locks.rs` `the_apc_queue_is_read_and_written_only_under_the_sync_objects_lock`.
+#[test]
+fn the_apc_guest_delivers_every_apc_fifo_each_wait_192_on_one_vcpu_and_two() {
+    let _one = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
+    let root = root();
+    let data = fs::read(root.join("tests/data/timed_waits/apc_delivery.exe")).unwrap();
+    let loaded = load(&data, None, "probe.exe").unwrap();
+    let mut counts = Vec::new();
+    let mut failed = Vec::new();
+    for (run, vcpus) in std::iter::once((0, 1)).chain((1..=20).map(|run| (run, 2))) {
+        let mut start = Start::console("probe.exe");
+        start.vcpus = vcpus;
+        let mut guest = guest_with(&root, &loaded, &start);
+        let vm = Vm::new(40).unwrap();
+        vm.map(&guest.memory, IPA_BASE, memory::READ | memory::WRITE | memory::EXEC)
+            .unwrap();
+        let out = run_compiling(
+            &mut guest,
+            &loaded,
+            &vm,
+            Some(Duration::from_secs(60)),
+            APC_DELIVERY_LIMIT,
+            &mut HostCompiler::default(),
+        )
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&guest.served.stdout).into_owned();
+        println!(
+            "apc_delivery on {vcpus} vCPU(s), run {run}: stop {:?}, {} instructions, runs by vCPU {:?}, output {stdout:?}",
+            out.stop, out.executed, out.runs_by_vcpu
+        );
+        let ran_both = vcpus == 1 || (out.runs_by_vcpu.len() == 2 && out.runs_by_vcpu[1] > 0);
+        if out.stop != (Stop::ExitProcess { code: 0 })
+            || stdout != APC_DELIVERY_OUTPUT
+            || out.executed >= APC_DELIVERY_LIMIT
+            || !ran_both
+        {
+            failed.push(format!(
+                "{vcpus} vCPU(s) run {run}: stop {:?}, output {stdout:?}, {} instructions (limit {APC_DELIVERY_LIMIT}), \
+                 runs by vCPU {:?}",
+                out.stop, out.executed, out.runs_by_vcpu
+            ));
+        }
+        if vcpus == 2 {
+            counts.push(out.executed);
+        }
+    }
+    println!(
+        "apc_delivery's 20 runs on two vCPUs: {} to {} instructions, limit {APC_DELIVERY_LIMIT}",
+        counts.iter().min().unwrap(),
+        counts.iter().max().unwrap()
+    );
+    assert!(
+        failed.is_empty(),
+        "apc_delivery: {} of 21 runs failed (one on one vCPU, 20 on two): {failed:#?}",
+        failed.len()
+    );
+}
+
 /// The floor on each monotonic_clock thread's readings taken after the other's last reading moved, on two vCPUs (Sprint
 /// 360): a run below it read beside the other too little to judge the clock across vCPUs.
 const CLOCK_OVERLAP_FLOOR: u64 = 1_000;

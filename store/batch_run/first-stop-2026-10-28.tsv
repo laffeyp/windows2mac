@@ -37,6 +37,7 @@ blocks the host compiled	275649
 calls traced	10513
 calls in flight	0
 calls dropped	0
+guest	apc_delivery	ExitProcess { code: 0 }	ExitProcess	end: order 123 inner 258 wait 192 calls 3\nsleep: 192 calls 1 early 1\nflood: delivered 10000 out_of_order 0 not_192 0 queue_failed 0\n
 guest	busychild	ExitProcess { code: 0 }	ExitProcess	done\n
 guest	condition_cs	ExitProcess { code: 0 }	-	-
 guest	crosswake	ExitProcess { code: 0 }	ExitProcess	done\n

@@ -1,0 +1,218 @@
+{
+ "contract_id": "windows.sync.apcs_and_waitable_timers",
+ "version": "0.1.0",
+ "status": "accepted",
+ "summary": "The asynchronous procedure calls and the waitable timer the game declares and the Windows batch run never called (Sprint 370, finished at Sprint 385; docs/unserved-declared-imports-2026-11-27.md): mono-2.0-bdwgc.dll's QueueUserAPC, UnityPlayer.dll's CreateWaitableTimerA and SetWaitableTimer, and the alertable flag of SleepEx, WaitForSingleObjectEx, WaitForMultipleObjectsEx and SignalObjectAndWait. APCs queued to the main thread run at SleepEx(0, TRUE) in FIFO order, one queued by an APC in the same wait, which answers WAIT_IO_COMPLETION (192); an unalertable SleepEx and WaitForSingleObjectEx run none, and an alertable wait with a timeout of 0 runs a queued one; an alertable WaitForSingleObjectEx on a signaled event with an APC queued answers 192 and runs it, the event left as it was; WaitForMultipleObjectsEx and SignalObjectAndWait alertable answer 192, SignalObjectAndWait unalertable with a timeout of 0 258 with the APC left queued; an APC queued to a worker in SleepEx(INFINITE, TRUE) or an alertable WaitForSingleObjectEx runs on the worker, which answers 192, and one queued to a worker in an unalertable wait runs at its next alertable wait; QueueUserAPC with a closed handle fails with ERROR_INVALID_HANDLE (6), and with an ended thread's handle with ERROR_GEN_FAILURE (31). Manual-reset and synchronization waitable timers, inactive at creation, set by relative and absolute due times, periodic, re-set and cancelled by a second SetWaitableTimer, waited on alone and among other objects; the completion routine queued to the setting thread at the due time and run at an alertable wait with its argument and a time within 1 s of the due time, one outstanding at a time for a periodic timer, cancelled by a re-set; SetWaitableTimer on an event's handle fails with 6 and with a period of -1 with ERROR_INVALID_PARAMETER (87); a named timer made again answers ERROR_ALREADY_EXISTS (183), its name refused to CreateEventW and CreateMutexW and an event's name refused to CreateWaitableTimerA with 6 (laptop run lap-20261127T210820791Z-b5a7cf3d, three executions byte for byte alike). The rows were first written from Learn's pages (probes/apcs_and_waitable_timers/expected.jsonl, null where they are silent); the run settled every silent cell, and every stated one agreed.",
+ "applicability": "laptop (laptop-x64-10.0.26200.9974-Client, 13th Gen Intel(R) Core(TM) i5-13420H)",
+ "roles": [
+  "main"
+ ],
+ "scenario": {
+  "initial": {
+   "process": "started by the laptop's tools/windows_machine/run-job.ps1 in the desktop session (run-in-desktop.ps1) through cmd with standard output redirected"
+  },
+  "execution": {
+   "main": "probes/apcs_and_waitable_timers/apcs_and_waitable_timers.c, top to bottom"
+  },
+  "observation": {
+   "phase": "after each call"
+  }
+ },
+ "acceptance": {
+  "relation": "exact_rows",
+  "key": "s",
+  "rows": [
+   {
+    "s": "apc.self",
+    "queued": 1,
+    "sleep": 192,
+    "order": 1234,
+    "again": 0
+   },
+   {
+    "s": "apc.unalertable",
+    "queued": 1,
+    "sleep": 0,
+    "ran_sleep": 0,
+    "wait": 258,
+    "ran_wait": 0,
+    "zero": 192,
+    "ran_zero": 1,
+    "drain": 0,
+    "ran_drain": 1
+   },
+   {
+    "s": "apc.signaled",
+    "queued": 1,
+    "wait": 192,
+    "ran": 1,
+    "drain": 0,
+    "ran_drain": 1
+   },
+   {
+    "s": "apc.multiple",
+    "queued": 1,
+    "wait": 192,
+    "ran": 1
+   },
+   {
+    "s": "apc.signal_and_wait",
+    "queued": 1,
+    "wait": 192,
+    "ran": 1,
+    "signaled": 0,
+    "unalertable": 258,
+    "ran_unalertable": 1,
+    "drain": 192,
+    "ran_drain": 2
+   },
+   {
+    "s": "apc.other",
+    "queued": 1,
+    "wait": 192,
+    "data": 11,
+    "on_target": 1,
+    "ended": 0
+   },
+   {
+    "s": "apc.other_waiting",
+    "queued": 1,
+    "wait": 192,
+    "data": 12,
+    "on_target": 1,
+    "ended": 0
+   },
+   {
+    "s": "apc.other_unalertable",
+    "queued": 1,
+    "ran_before_set": 0,
+    "wait": 0,
+    "drain": 192,
+    "ran_after": 1,
+    "ended": 0
+   },
+   {
+    "s": "apc.invalid",
+    "closed": 0,
+    "closed_error": 6,
+    "ended": 0,
+    "ended_error": 31
+   },
+   {
+    "s": "timer.manual",
+    "created": 1,
+    "create_error": 0,
+    "inactive": 258,
+    "set": 1,
+    "set_error": 0,
+    "before": 258,
+    "wait": 0,
+    "still": 0,
+    "reset": 1,
+    "after_reset": 258
+   },
+   {
+    "s": "timer.sync",
+    "wait": 0,
+    "again": 258
+   },
+   {
+    "s": "timer.periodic",
+    "first": 0,
+    "second": 0,
+    "third": 0,
+    "cancel": 1,
+    "after": 258
+   },
+   {
+    "s": "timer.absolute",
+    "wait": 0,
+    "past": 0
+   },
+   {
+    "s": "timer.multiple",
+    "wait": 1
+   },
+   {
+    "s": "timer.apc",
+    "set": 1,
+    "sleep": 192,
+    "calls": 1,
+    "arg_ok": 1,
+    "time_ok": 1,
+    "signaled": 0,
+    "again": 258
+   },
+   {
+    "s": "timer.apc_unalertable",
+    "calls_before": 0,
+    "sleep": 192,
+    "calls": 1
+   },
+   {
+    "s": "timer.apc_periodic",
+    "sleep": 192,
+    "calls": 1,
+    "cancel": 1,
+    "after": 0,
+    "calls_after": 1
+   },
+   {
+    "s": "timer.apc_cancel",
+    "sleep": 0,
+    "calls": 0,
+    "wait": 0
+   },
+   {
+    "s": "timer.invalid",
+    "event": 0,
+    "event_error": 6,
+    "period": 0,
+    "period_error": 87
+   },
+   {
+    "s": "timer.named",
+    "created": 1,
+    "create_error": 0,
+    "again": 1,
+    "again_error": 183,
+    "distinct": 1,
+    "wait_second": 0,
+    "wait_first": 0,
+    "event_on_timer": 0,
+    "event_on_timer_error": 6,
+    "mutex_on_timer": 0,
+    "mutex_on_timer_error": 6,
+    "timer_on_event": 0,
+    "timer_on_event_error": 6,
+    "made_again": 1,
+    "made_again_error": 0
+   }
+  ]
+ },
+ "evidence": [
+  {
+   "evidence_id": "laptop-rows",
+   "category": "observed",
+   "source_ref": "run lap-20261127T210820791Z-b5a7cf3d: laptop, laptop-x64-10.0.26200.9974-Client, 13th Gen Intel(R) Core(TM) i5-13420H, probe sha256:4d655151ad84481958a92a383bcd98a646ecdb1ab80f9835c2e743c9fe20b950, store/probe-runs/lap-20261127T210820791Z-b5a7cf3d/body-1.jsonl to body-3.jsonl, byte for byte alike (sha256 63dc9be24386c16fd6ce30b8494bd9ed74d663c8406e9e13ac45643dc3399947)",
+   "applicability": "the build and CPU observed",
+   "execution_ids": [
+    "apcs_and_waitable_timers-20261127T210820791Z-1",
+    "apcs_and_waitable_timers-20261127T210820791Z-2",
+    "apcs_and_waitable_timers-20261127T210820791Z-3"
+   ]
+  }
+ ],
+ "open_questions": [
+  "An APC queued to another process's thread is not served (the run stops by name): no row has two processes.",
+  "SetWaitableTimer with fResume TRUE, a restore from a power state, is not served (the run stops by name): no row sets it.",
+  "Which answer a signaled object and a queued APC give together is measured for WaitForSingleObjectEx alone (row apc.signaled, 192); WaitForMultipleObjectsEx, SignalObjectAndWait and SleepEx are served in the same order, the APC first, with no row that shows it for them.",
+  "A timer waited on beside a thread, a process or a shared event in one WaitForMultipleObjects is not served (the run stops by name): no row has it."
+ ],
+ "sections": {
+  "probe": "probes/apcs_and_waitable_timers (Sprint 370)",
+  "implementation": "tools/guest_runtime/sync_objects.c (the APC queue, the timer, the alertable waits), threads.c (SleepEx, W2mThreadEnd), processes.c (WaitForMultipleObjectsEx); crates/w2m_vm/src/kernel.rs NAMED_OPEN's NAMED_TIMER",
+  "rows": "the probe's standard output, raw",
+  "excluded": "none"
+ }
+}
