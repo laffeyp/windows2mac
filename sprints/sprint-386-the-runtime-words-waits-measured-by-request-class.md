@@ -62,7 +62,14 @@ word, split by the host request class held when it waits.
 
 ### Emits
 
-- None declared: the measurement is a record of the run, read by the card's test; no emit site changes.
+- `MEASUREMENT_RECORDED` (amended at grading, reviewer-4's sixty-fifth review, Medium 1; KIT_DIARY #115: a step's
+  measurement off the record), on each measuring run's record through `measurement_line_on` with `vcpus` 2, as
+  Sprints 356 and 358 did: the vocabulary's own metrics (0.14) `runtime_word_takings`, `runtime_word_hold_ns_p50`,
+  `_p99`, `runtime_word_wait_ns_p50`, `_p99`, split by `holder` (`service`, `host_request`, `compile_install`,
+  `turn_start`, `spin`), and `lock_*` for `GuestLock`. The finer split, by host request class and by service, goes in
+  `variant` if its note admits a class's name; if not, it is a typed vocabulary proposal (0.15) ratified in this card,
+  or a Decision that keeps the class split in the card's text with the totals on the record, its grounds named. The
+  Signal Report's round trip checks that the tag fired.
 
 ### Invariants
 
