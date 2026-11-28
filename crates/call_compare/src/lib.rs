@@ -854,12 +854,14 @@ fn judged(
     (found, compared)
 }
 
-/// One Windows run of the reference set.
+/// One Windows run of the reference set; `laptop` whether it ran on the laptop, read from its profile.txt
+/// (`laptop_run`), not from its place in the set (Sprint 384).
 struct Reference {
     run: String,
     calls: Vec<Call>,
     excluded: BTreeSet<u64>,
     strings: Vec<Str>,
+    laptop: bool,
 }
 
 /// Why a presence divergence is what `by_cause` calls it.
@@ -911,6 +913,11 @@ impl SetDivergence {
     /// count (Sprint 368; the user's Decision of 2026-10-13)
     pub fn is_value(&self) -> bool {
         !self.divergence.field.presence()
+    }
+
+    /// The reference executions that show w2m's value, in the set's order (Sprint 384)
+    pub fn agreeing(&self) -> &[String] {
+        &self.agree
     }
 
     pub fn text(&self) -> String {
@@ -1055,12 +1062,14 @@ fn by_cause(found: Vec<SetDivergence>) -> (Vec<SetDivergence>, Vec<SetDivergence
 }
 
 /// A run's verdict against the set: its defects, the divergences past a stopped run's cut, the game's own scheduling,
-/// the values Windows varies, the calls compared per Windows run, and the calls the trace left out.
+/// the values Windows varies, those of them only runner runs show (`runner_only`), the calls compared per Windows run,
+/// and the calls the trace left out.
 pub struct Verdict {
     defects: Vec<SetDivergence>,
     past_cut: Vec<SetDivergence>,
     scheduling: Vec<SetDivergence>,
     varies: Vec<SetDivergence>,
+    runner_only: Vec<SetDivergence>,
     compared: BTreeMap<String, usize>,
     dropped: u64,
 }
@@ -1082,6 +1091,13 @@ impl Verdict {
 
     pub fn varies(&self) -> &[SetDivergence] {
         &self.varies
+    }
+
+    /// The values Windows varies that w2m shares with runner runs alone (Sprint 384; the Decision "The laptop's screen
+    /// re-taken, and what G3's "conforms" still leaves"): every reference execution showing w2m's value is a runner's,
+    /// none a laptop's, so the value passes though the laptop, the reference, answers otherwise. In `varies`' order.
+    pub fn runner_only(&self) -> &[SetDivergence] {
+        &self.runner_only
     }
 
     /// The pairs of calls compared, per Windows run of the set.
@@ -1149,14 +1165,26 @@ fn verdict(
     let (past_cut, defects): (Vec<_>, Vec<_>) = defects
         .into_iter()
         .partition(|d| stopped && d.cause == Some(Cause::NoPartner));
+    let runner_only = runner_only(references, &varies);
     Verdict {
         defects,
         past_cut,
         scheduling,
         varies,
+        runner_only,
         compared,
         dropped: 0,
     }
+}
+
+/// The values of `varies` whose agreeing executions are all runner runs of `references`, none a laptop run.
+fn runner_only(references: &[Reference], varies: &[SetDivergence]) -> Vec<SetDivergence> {
+    let laptop: BTreeSet<&str> = references.iter().filter(|r| r.laptop).map(|r| r.run.as_str()).collect();
+    varies
+        .iter()
+        .filter(|s| !s.agree.is_empty() && s.agree.iter().all(|r| !laptop.contains(r.as_str())))
+        .cloned()
+        .collect()
 }
 
 /// The game run whose log and main thread end the batch run (`run_frontier.py` 74, `REFERENCE`)
@@ -1317,7 +1345,8 @@ fn load_reference(dir: &Path, contract: &Value) -> Result<Reference, String> {
     let calls = read_tsv(&read("jit_capture.bin.trace.tsv")?)?;
     let strings = read_strings(&read("jit_capture.bin.strings.tsv").unwrap_or_default());
     let run = name_of(dir);
-    let excluded = if laptop_run(dir) {
+    let laptop = laptop_run(dir);
+    let excluded = if laptop {
         calls.iter().min().map(|c| BTreeSet::from([c.tid])).unwrap_or_default()
     } else {
         contract_rules(contract, &run).0
@@ -1327,6 +1356,7 @@ fn load_reference(dir: &Path, contract: &Value) -> Result<Reference, String> {
         calls,
         excluded,
         strings,
+        laptop,
     })
 }
 
@@ -1780,6 +1810,7 @@ mod tests {
             past_cut: Vec::new(),
             scheduling: Vec::new(),
             varies: Vec::new(),
+            runner_only: Vec::new(),
             compared: BTreeMap::new(),
             dropped,
         };
@@ -1793,6 +1824,52 @@ mod tests {
                 ("conforms", "completed")
             ]
         );
+    }
+
+    /// A value Windows varies is the runner's alone when every execution that agrees with w2m is a runner run, by each
+    /// run's own mark, whatever its place in the set (Sprint 384): with the runner run last, a value it alone agrees with
+    /// is named, one a laptop run also agrees with is not, and a value no run agrees with is no value Windows varies.
+    #[test]
+    fn a_value_only_runner_runs_agree_with_is_named() {
+        let reference = |run: &str, ret: u64, laptop: bool| Reference {
+            run: run.into(),
+            calls: vec![call(1, 1, "GetLastError", 0, ret), call(2, 1, "GetTickCount", 0, ret)],
+            excluded: BTreeSet::new(),
+            strings: Vec::new(),
+            laptop,
+        };
+        let sigs =
+            signatures(r#"{"functions": {"GetLastError": {"params": [], "return": {"kind": "value", "bytes": 4}}}}"#)
+                .unwrap();
+        let w2m = [call(1, 4, "GetLastError", 0, 0), call(2, 4, "Sleep", 0, 0)];
+        let named = |refs: &[Reference]| -> Vec<(String, Vec<String>)> {
+            let v = verdict(refs, &w2m, &sigs, &[], &BTreeSet::new(), false);
+            v.runner_only()
+                .iter()
+                .map(|s| (s.divergence.text(), s.agreeing().to_vec()))
+                .collect()
+        };
+        let set = [
+            reference("lap-1", 2, true),
+            reference("lap-2", 2, true),
+            reference("38216081440", 0, false),
+        ];
+        assert_eq!(
+            named(&set),
+            [(
+                "mono-2.0-bdwgc.dll!GetLastError call 0 ret: Windows 0x2, w2m 0x0".to_string(),
+                vec!["38216081440".to_string()]
+            )]
+        );
+        let shared = [
+            reference("lap-1", 2, true),
+            reference("lap-2", 0, true),
+            reference("38216081440", 0, false),
+        ];
+        assert!(named(&shared).is_empty(), "a laptop run agrees too");
+        let none = [reference("lap-1", 2, true), reference("38216081440", 3, false)];
+        let v = verdict(&none, &w2m, &sigs, &[], &BTreeSet::new(), false);
+        assert!(v.varies().iter().all(|s| !s.agreeing().is_empty()) && v.runner_only().is_empty());
     }
 
     /// A value of a kind the file does not know, or of none, refuses the file, where it was read as a value.

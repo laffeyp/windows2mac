@@ -3,16 +3,19 @@
 /* time_and_error_mode.c — local time, time conversions, the error mode (Sprint 046, family "time and error
  * mode").
  *
- * contracts/windows.time.local_and_error_mode records Windows on four runners (8 identical outputs):
- *   - the runners keep UTC: GetLocalTime equals GetSystemTime; GetTimeZoneInformation answers
- *     TIME_ZONE_ID_UNKNOWN (0) with every bias and transition zero, and sets the last error to 0
+ * contracts/windows.time.local_and_error_mode 0.4.0 records the laptop (Sprint 384; 0.3.0 the runners, which keep
+ * UTC and answer TIME_ZONE_ID_UNKNOWN with every bias zero):
+ *   - the zone Pacific: GetLocalTime seven or eight hours behind GetSystemTime; GetTimeZoneInformation answers bias
+ *     480, daylight bias -60, standard from November and daylight from March, "Pacific Standard Time" and "Pacific
+ *     Daylight Time", standard (1) or daylight (2) by the date, and sets the last error to 0
  *   - SystemTimeToFileTime and FileTimeToSystemTime convert exactly (2026-10-10 13:45:30.125 is
  *     134361135301250000; FILETIME 0 is 1601-01-01, a Monday); a month of 13, February 31, or a FILETIME of
  *     2^63 or more: FALSE, ERROR_INVALID_PARAMETER; success leaves the last error
- *   - the error mode a process starts with is its parent's: 0x8003 under the runner's cmd, 0 for a child
+ *   - the error mode a process starts with is its parent's: 0x8003 under the job's cmd, 0 for a child
  *     whose parent set 0 (the Steam-like start); SetErrorMode returns the old mode and sets the new
- * w2m keeps UTC, named as the runners name it ("Coordinated Universal Time" for both names; Sprint 061).
- * The start mode decides the first error mode: 0x8003 for the console start, 0 for the GUI start.
+ * w2m keeps the laptop's zone by the rule below, on its own clock (the instruction clock's 2026-10-12 in the batch run
+ * on one vCPU, daylight; the wall clock elsewhere). The start mode decides the first error mode: 0x8003 for the
+ * console start, 0 for the GUI start.
  */
 #include "runtime.h"
 
@@ -63,20 +66,70 @@ static void to_systemtime(u64 t, u16 *st) {
 static void now_systemtime(u64 out) { to_systemtime(w2m_filetime_now(), (u16 *)out); }
 
 W2M_VOID u64 k32_GetSystemTime(u64 out) { now_systemtime(out); return w2m_logged(W2M_API_GetSystemTime, out, 0); }
-W2M_VOID u64 k32_GetLocalTime(u64 out) { now_systemtime(out); return w2m_logged(W2M_API_GetLocalTime, out, 0); }   /* UTC */
 
-/* UTC's name, StandardName and DaylightName alike (row time_zone.names, both runners; Sprint 061) */
-static const char UTC_NAME[] = "Coordinated Universal Time";
+/* The laptop's zone, Pacific (Sprint 384; contracts/windows.time.local_and_error_mode 0.4.0, the rows time_zone and
+ * time_zone.names of lap-20261013T231059422Z-136bec80-180 and -181): Bias 480 minutes, StandardBias 0, DaylightBias
+ * -60, StandardDate in November and DaylightDate in March, the names "Pacific Standard Time" and "Pacific Daylight
+ * Time". The rows give the months; the day and the hour are the United States' rule, 15 U.S.C. 260a(a): daylight time
+ * from 2 a.m. on the second Sunday of March to 2 a.m. on the first Sunday of November, local time. Written in
+ * TIME_ZONE_INFORMATION's day-in-month form (Microsoft Learn, TIME_ZONE_INFORMATION): wYear 0, wDayOfWeek 0 (Sunday),
+ * wDay the occurrence (2 in March, 1 in November), wHour 2. */
+#define ZONE_BIAS 480                                           /* minutes: UTC = local + bias */
+#define DAYLIGHT_BIAS (-60)
+#define TICKS_PER_MINUTE 600000000ull
+static const char STANDARD_NAME[] = "Pacific Standard Time";
+static const char DAYLIGHT_NAME[] = "Pacific Daylight Time";
 
+/* The day of month of month m's n-th Sunday in year y (1601-01-01, day 0, a Monday). */
+static u32 nth_sunday(u32 y, u32 m, u32 n) {
+    u32 first = (u32)((days_since_1601(y, m, 1) + 1) % 7);     /* 0 Sunday */
+    return 1 + (7 - first) % 7 + 7 * (n - 1);
+}
+
+/* Whether daylight time is in effect at the UTC instant t: from 2:00 standard time, 10:00 UTC, on the second Sunday of
+ * March of t's year to 2:00 daylight time, 09:00 UTC, on its first Sunday of November. */
+static int daylight_at(u64 t) {
+    u16 st[8];
+    to_systemtime(t, st);
+    u32 y = st[0];
+    u64 start = days_since_1601(y, 3, nth_sunday(y, 3, 2)) * TICKS_PER_DAY + (u64)(2 * 60 + ZONE_BIAS) * TICKS_PER_MINUTE;
+    u64 end = days_since_1601(y, 11, nth_sunday(y, 11, 1)) * TICKS_PER_DAY +
+              (u64)(2 * 60 + ZONE_BIAS + DAYLIGHT_BIAS) * TICKS_PER_MINUTE;
+    return t >= start && t < end;
+}
+
+/* The minutes UTC is ahead of local time at the UTC instant t. */
+static u64 bias_at(u64 t) { return (u64)(ZONE_BIAS + (daylight_at(t) ? DAYLIGHT_BIAS : 0)); }
+
+/* The local time, the system time less the bias in effect (the laptop's row local_time: not within a second of the
+ * system time). */
+W2M_VOID u64 k32_GetLocalTime(u64 out) {
+    u64 now = w2m_filetime_now();
+    to_systemtime(now - bias_at(now) * TICKS_PER_MINUTE, (u16 *)out);
+    return w2m_logged(W2M_API_GetLocalTime, out, 0);
+}
+
+static void put_date(u8 *p, u16 month, u16 occurrence) {        /* a SYSTEMTIME in day-in-month form, at 02:00 */
+    u16 *d = (u16 *)p;
+    d[1] = month;
+    d[3] = occurrence;
+    d[4] = 2;
+}
+
+/* TIME_ZONE_ID_DAYLIGHT (2) when w2m's clock is in the daylight range, else TIME_ZONE_ID_STANDARD (1) (Microsoft Learn,
+ * GetTimeZoneInformation: "The system is operating in the range covered by the DaylightDate member"); the laptop's
+ * runs of 2026-10-14 answer 2, those of 2026-11-28 1. The last error 0, as both machines set it. */
 u64 k32_GetTimeZoneInformation(u64 tz) {
     u8 *p = (u8 *)tz;
     for (int i = 0; i < 172; i++) p[i] = 0;                    /* TIME_ZONE_INFORMATION: 172 bytes */
-    for (int i = 0; UTC_NAME[i]; i++) {                         /* StandardName at 4, DaylightName at 88: WCHAR[32] */
-        ((u16 *)(p + 4))[i] = (u16)UTC_NAME[i];
-        ((u16 *)(p + 88))[i] = (u16)UTC_NAME[i];
-    }
+    *(u32 *)p = ZONE_BIAS;                                      /* Bias at 0 */
+    for (int i = 0; STANDARD_NAME[i]; i++) ((u16 *)(p + 4))[i] = (u16)STANDARD_NAME[i];   /* StandardName at 4 */
+    put_date(p + 68, 11, 1);                                    /* StandardDate at 68; StandardBias at 84, 0 */
+    for (int i = 0; DAYLIGHT_NAME[i]; i++) ((u16 *)(p + 88))[i] = (u16)DAYLIGHT_NAME[i];  /* DaylightName at 88 */
+    put_date(p + 152, 3, 2);                                    /* DaylightDate at 152 */
+    *(u32 *)(p + 168) = (u32)DAYLIGHT_BIAS;                     /* DaylightBias at 168 */
     set_error(0);
-    return w2m_logged(W2M_API_GetTimeZoneInformation, tz, 0);  /* TIME_ZONE_ID_UNKNOWN */
+    return w2m_logged(W2M_API_GetTimeZoneInformation, tz, daylight_at(w2m_filetime_now()) ? 2 : 1);
 }
 
 /* A SYSTEMTIME as 100 ns ticks since 1601; 0 for a date or time out of range (wDayOfWeek is not read). */
@@ -135,16 +188,20 @@ u64 k32_SetErrorMode(u64 mode) {
 }
 
 /* SystemTimeToTzSpecificLocalTime(lpTimeZoneInformation, lpUniversalTime, lpLocalTime) for the active zone (NULL, the
- * game's only form; contracts/windows.locale.locale, Sprint 049): the zone is UTC, so the local time is the universal
- * one with wDayOfWeek computed; a time out of range is ERROR_INVALID_PARAMETER with nothing written; success leaves
- * the last error. An explicit zone is not in the rows. */
+ * game's only form; contracts/windows.locale.locale, Sprint 049): the universal time less the bias in effect at that
+ * time, with wDayOfWeek computed (Microsoft Learn: NULL uses "the currently active time zone", and the function "takes
+ * into account whether daylight saving time (DST) is in effect for the local time to which the system time is to be
+ * converted"; the laptop's rows, Sprint 384: 2026-10-11 06:51 UTC to 2026-10-10 23:51, 2024-02-29 12:00 to 04:00). A
+ * time out of range, or one whose local time falls before 1601 (row local.first_day), is ERROR_INVALID_PARAMETER with
+ * nothing written; success leaves the last error. The current rule serves every year, as the rows show it for 2024,
+ * 2026 and 30827; an explicit zone is not in the rows. */
 u64 k32_SystemTimeToTzSpecificLocalTime(u64 tz, u64 in, u64 out) {
     if (tz) w2m_unimplemented(W2M_API_SystemTimeToTzSpecificLocalTime, tz);
     u64 v;
-    if (!ticks_of((const u16 *)in, &v)) {
+    if (!ticks_of((const u16 *)in, &v) || v < bias_at(v) * TICKS_PER_MINUTE) {
         set_error(ERROR_INVALID_PARAMETER);
         return w2m_logged(W2M_API_SystemTimeToTzSpecificLocalTime, in, 0);
     }
-    to_systemtime(v, (u16 *)out);
+    to_systemtime(v - bias_at(v) * TICKS_PER_MINUTE, (u16 *)out);
     return w2m_logged(W2M_API_SystemTimeToTzSpecificLocalTime, in, 1);
 }

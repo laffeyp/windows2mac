@@ -172,6 +172,21 @@ mod known {
         Ok(derivation.to_string())
     }
 
+    /// The names (`s`) of the rows a contract's acceptance holds.
+    fn rows_named(root: &Path, contract: &str) -> Result<BTreeSet<String>, String> {
+        let (id, version) = contract.split_once('@').ok_or(format!("{contract}: no version"))?;
+        let path = root.join(format!("contracts/{id}/{version}.json"));
+        let c: Value =
+            serde_json::from_str(&fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(c["acceptance"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r["s"].as_str().map(str::to_string))
+            .collect())
+    }
+
     /// The contract id and version a family record's first COMPARISON_COMPLETED names.
     fn contract(root: &Path, record: &str) -> Result<String, String> {
         let dir = root.join(record);
@@ -349,7 +364,14 @@ mod known {
         let moved = retaken(&root, &table, &text, &recorded)?;
         for (family, entry) in index {
             let contract = moved.get(family).map_or(&recorded[family], |m| &m.contract).clone();
-            let (excluded, stop) = excluded_and_stops.get(family).cloned().unwrap_or_default();
+            let (mut excluded, stop) = excluded_and_stops.get(family).cloned().unwrap_or_default();
+            // a re-taken contract holds rows the frozen family excluded where the laptop's runs agree on them (Sprint
+            // 384: file_attributes' trailing backslash, paths' x\CON), and those are judged: the extract's exclusions
+            // stand for the rows it does not hold
+            if moved.contains_key(family) {
+                let held = rows_named(&root, &contract)?;
+                excluded.retain(|x| !held.contains(x));
+            }
             let rule = format!("{} excluded {}", rule(&root, &contract)?, excluded.len());
             let excluded = if excluded.is_empty() {
                 "-".to_string()

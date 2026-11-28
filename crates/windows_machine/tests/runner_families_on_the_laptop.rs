@@ -432,9 +432,13 @@ fn named_sync_objects_is_held_to_its_laptop_run() {
 /// window whose foreground another program holds (windows). The third list holds the rows a pair names or not by the
 /// executions it pairs: in windows, class.register (the laptop's second class atom above or below its first), and the
 /// queue and the last window's rows, which the line-by-line comparison names as the runners' executions met message
-/// 0x60 once or twice in the WM_QUIT drain (112 or 108 lines against the laptop's 106). Every other family's list is
-/// exact.
-const RETAKEN_DIFFERENCES: [(&str, &[&str], &[&str]); 9] = [
+/// 0x60 once or twice in the WM_QUIT drain (112 or 108 lines against the laptop's 106). From Sprint 384 the laptop's
+/// machine values: the Pacific zone and local time (time_and_error_mode, and locale's SystemTimeToTzSpecificLocalTime
+/// rows), the working directory's size 0 (file_attributes), and the parameters' input handle and heap region
+/// (process_parameters, its parent's environment version differing by the execution paired, 4 or 3 on the runner);
+/// loader's three order rows differ only in the pairs with a runner binary's first execution, which lists
+/// apphelp.dll, and paths' binary run on Server 2025 gives the laptop's rows. Every other family's list is exact.
+const RETAKEN_DIFFERENCES: [(&str, &[&str], &[&str]); 15] = [
     (
         "version",
         &[
@@ -658,6 +662,30 @@ const RETAKEN_DIFFERENCES: [(&str, &[&str], &[&str]); 9] = [
             "74 lines against 151",
         ],
         &[],
+    ),
+    (
+        "time_and_error_mode",
+        &["local_time", "time_zone", "time_zone.names"],
+        &[],
+    ),
+    (
+        "locale",
+        &[
+            "local.game_form",
+            "local.day_of_week_ignored",
+            "local.first_day",
+            "local.last_day",
+            "local.leap_day",
+        ],
+        &[],
+    ),
+    ("loader", &[], &["ldr.load_order", "ldr.memory_order", "ldr.init_order"]),
+    ("paths", &[], &[]),
+    ("file_attributes", &["ex.dot", "ex.dot.backslash"], &[]),
+    (
+        "process_parameters",
+        &["parent.standard_handles", "parent.block", "child.block"],
+        &["parent.environment"],
     ),
 ];
 

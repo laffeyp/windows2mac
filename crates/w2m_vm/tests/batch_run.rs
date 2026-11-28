@@ -62,14 +62,21 @@ const REPEATS: [&str; 3] = [
 /// matches. The frozen stream is the reference to row 28; past it the rows are judged against Windows alone.
 ///
 /// From Sprint 382 every row, the cut's included, is also held to `RUST_STREAM`.
-const LAST_HELD_ROW: usize = 28;
+///
+/// From Sprint 384 the cut is row 18: the instruction clock's start moved from runner game run 38216081440's
+/// (2026-10-12T07:08:12Z) to laptop game run lap-20261014T032442034Z-c8814547-01's run id's stamp
+/// (2026-10-14T03:24:42.034Z; `w2m-vm`'s `REFERENCE_START`). Measured (Sprint 384's result, the move alone, one batch
+/// run): the first difference is row 19, EnterCriticalSection's a3, a register past its one parameter holding a value
+/// the clock gave (0x5b9377931d84 for 0x52380188e8df8bc), then row 20's LeaveCriticalSection a1-a3; the call order is
+/// unchanged over the whole stream.
+const LAST_HELD_ROW: usize = 18;
 /// The Rust host's one-vCPU batch run's call stream, `build/batch_run/first-stop.calls.tsv` from `scripts/gates.sh`'s
 /// batch-run step at the tree of 758f9f900, Sprint 381's close (Sprint 382; the Decision "The runner's strings
 /// re-taken, and the frozen host's reference after them", its revisit): 10,515 rows after its `#` header, whose lines
 /// name the run each regeneration came from. Another run differs from it only in the varying cells.
 const RUST_STREAM: &str = "store/batch_run/first-stop-calls-2026-11-28.tsv";
 /// The calls `STREAM` holds at `LAST_HELD_ROW` and after it, by which the row is checked to be the one measured.
-const AT_THE_CUT: [&str; 2] = ["LeaveCriticalSection", "EnterCriticalSection"];
+const AT_THE_CUT: [&str; 2] = ["SetErrorMode", "EnterCriticalSection"];
 /// Guests whose output is a clock's reading, 16 hex digits and a newline (`two_counters`' the ticks its two counters
 /// took, Sprint 354)
 const CLOCK_GUESTS: [&str; 3] = ["qpc", "qpc2", "two_counters"];
@@ -297,7 +304,7 @@ fn the_batch_runs_calls_are_the_python_runs_up_to_the_stop() {
     }
     if ours.len() > cut {
         println!(
-            "the Rust stream equals the Python's rows 0-{cut} of {}, to the start environment re-taken from the laptop \
+            "the Rust stream equals the Python's rows 0-{cut} of {}, to the laptop's start environment and clock \
              ({:.1}% held); its {} rows past it are held to {RUST_STREAM} and judged against Windows",
             stream.lines().count(),
             100.0 * (cut + 1) as f64 / stream.lines().count() as f64,
@@ -431,31 +438,46 @@ fn git(root: &Path, args: &[&str]) -> std::process::Output {
 /// against Windows, and the frozen host holds the port's equivalence on rows 0-28 alone.
 #[test]
 fn the_stored_streams_header_names_the_sprint_that_last_changed_it() {
-    let root = root();
-    let text = fs::read(root.join(RUST_STREAM)).unwrap();
+    header_names_the_sprint_that_last_changed(&root(), RUST_STREAM);
+}
+
+/// The values Windows varies that the batch run shares with runner runs alone, held by
+/// `crates/call_compare/tests/call_compare.rs` (Sprint 384), under the stored stream's rule: a card that changes the
+/// list names itself in the list's header.
+const RUNNER_ONLY: &str = "store/batch_run/runner-only-values-2026-11-28.tsv";
+
+#[test]
+fn the_runner_only_lists_header_names_the_sprint_that_last_changed_it() {
+    header_names_the_sprint_that_last_changed(&root(), RUNNER_ONLY);
+}
+
+/// `path`'s header's last "# Sprint N" line names the active card while the file differs from HEAD's or HEAD lacks it,
+/// else the sprint whose commit last changed it.
+fn header_names_the_sprint_that_last_changed(root: &Path, path: &str) {
+    let text = fs::read(root.join(path)).unwrap();
     let named = String::from_utf8_lossy(&text)
         .lines()
         .take_while(|l| l.starts_with('#'))
         .filter_map(header_sprint)
         .last();
-    let at_head = git(&root, &["show", &format!("HEAD:{RUST_STREAM}")]);
+    let at_head = git(root, &["show", &format!("HEAD:{path}")]);
     let changed = !at_head.status.success() || at_head.stdout != text;
     let (expected, why) = if changed {
-        let n = active_sprint(&root).unwrap_or_else(|e| panic!("{RUST_STREAM} differs from HEAD's and {e}"));
+        let n = active_sprint(root).unwrap_or_else(|e| panic!("{path} differs from HEAD's and {e}"));
         (n, "the active card, the file differing from HEAD's or not in HEAD")
     } else {
-        let log = git(&root, &["log", "-1", "--format=%s", "--", RUST_STREAM]);
+        let log = git(root, &["log", "-1", "--format=%s", "--", path]);
         let subject = String::from_utf8_lossy(&log.stdout).trim().to_string();
         let n = header_sprint(&format!("# {subject}"))
-            .unwrap_or_else(|| panic!("the last commit changing {RUST_STREAM} is {subject:?}, which names no sprint"));
+            .unwrap_or_else(|| panic!("the last commit changing {path} is {subject:?}, which names no sprint"));
         (n, "the sprint of the last commit that changed it")
     };
     assert_eq!(
         named,
         Some(expected),
-        "{RUST_STREAM}'s header's last \"# Sprint N\" line names {named:?}; expected Sprint {expected}, {why}"
+        "{path}'s header's last \"# Sprint N\" line names {named:?}; expected Sprint {expected}, {why}"
     );
-    println!("{RUST_STREAM}'s header names Sprint {expected}, {why}");
+    println!("{path}'s header names Sprint {expected}, {why}");
 }
 
 /// A line with each run of digits, decimal point included, as one mark: the numbers a log line carries vary by run

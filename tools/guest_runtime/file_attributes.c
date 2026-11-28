@@ -6,7 +6,8 @@
  * file named with a trailing backslash, ERROR_DIRECTORY on 2025 and ERROR_INVALID_NAME on 2022):
  *   - a file: FILE_ATTRIBUTE_ARCHIVE (0x20), its size, times with creation no later than the last write and
  *     the last write when it was written; any case, trailing dots and spaces stripped (as CreateFileW names)
- *   - a directory ("." and ".\"): FILE_ATTRIBUTE_DIRECTORY (0x10), size 4096
+ *   - a directory ("." and ".\"): FILE_ATTRIBUTE_DIRECTORY (0x10), size 4096 on the runners' volume and 0 on the
+ *     laptop's, which w2m answers (contracts/windows.file.attributes 0.2.0, Sprint 384)
  *   - the empty name and a missing directory or a file used as one: ERROR_PATH_NOT_FOUND (3); a missing file:
  *     ERROR_FILE_NOT_FOUND (2); "*" or "?": ERROR_INVALID_NAME (123); a file with a trailing backslash:
  *     ERROR_DIRECTORY (267), as 2025; an information level other than GetFileExInfoStandard:
@@ -46,7 +47,7 @@ static u32 look(u64 api, u64 name, u32 *attributes, u64 st[4]) {
     if (kind == 3) return ERROR_PATH_NOT_FOUND;
     if (kind == 1 && trailing) return ERROR_DIRECTORY;
     *attributes = recorded ? (u32)recorded : kind == 2 ? ATTRIBUTE_DIRECTORY : ATTRIBUTE_ARCHIVE;   /* Sprint 065 */
-    if (kind == 2) st[0] = 4096;                                             /* rows ex.dot, ex.dot.backslash */
+    if (kind == 2) st[0] = 0;                              /* rows ex.dot, ex.dot.backslash: the laptop's 0 (Sprint 384) */
     return 0;
 }
 

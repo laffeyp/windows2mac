@@ -8,3 +8,9 @@ system_modules	windows.module.system@0.2.0	lap-20261013T231059422Z-136bec80-158
 display	windows.display.display@0.3.0	lap-20261013T231059422Z-136bec80-034
 windows	windows.windows.windows@0.4.0	lap-20261013T231059422Z-136bec80-192	{"foreground_held":true}
 dxgi	windows.dxgi.dxgi@0.3.0	lap-20261013T231059422Z-136bec80-036
+time_and_error_mode	windows.time.local_and_error_mode@0.4.0	lap-20261013T231059422Z-136bec80-180
+locale	windows.locale.locale@0.2.0	lap-20261013T231059422Z-136bec80-116
+loader	windows.loader.static_import@0.2.0	lap-20261013T231059422Z-136bec80-112
+paths	windows.file.paths@0.2.0	lap-20261013T231059422Z-136bec80-132
+file_attributes	windows.file.attributes@0.2.0	lap-20261013T231059422Z-136bec80-076
+process_parameters	windows.process.parameters@0.2.0	lap-20261013T231059422Z-136bec80-136

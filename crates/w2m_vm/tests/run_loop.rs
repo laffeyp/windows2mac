@@ -1375,7 +1375,7 @@ fn the_run_loop_refuses_the_instruction_clock_above_one_vcpu() {
         let mut start = Start::console("probe.exe");
         start.vcpus = vcpus;
         // `w2m-vm`'s CLOCK_RATE and REFERENCE_START, the batch run's
-        start.instruction_clock = Some((1_400_000_000, 134_362_624_920_000_000));
+        start.instruction_clock = Some((1_400_000_000, 134_364_218_820_340_000));
         let mut guest = guest_with(&root, &loaded, &start);
         let out = run_limited(
             &mut guest,

@@ -1,0 +1,137 @@
+{
+ "contract_id": "windows.loader.static_import",
+ "version": "0.2.0",
+ "status": "accepted",
+ "summary": "A program that imports a DLL from its directory: the DLL's entry runs once with DLL_PROCESS_ATTACH and a non-NULL lpReserved before the program's entry; the DLL sits at its preferred base; GetModuleHandleW finds it by any case and without its extension; the PEB's loader lists hold the program, ntdll, KERNEL32, KERNELBASE and the DLL, initialization order ntdll, KERNELBASE, KERNEL32, the DLL. 0.2.0 holds the laptop's rows (Sprint 384; the Decision \"Which machine-decided values w2m answers as\", 2026-11-27), raw: the laptop lists no apphelp.dll in either execution of either binary, so the rows need no rule dropping it (0.1.0's loader_rows, the runners' application-compatibility engine), and are 0.1.0's rows.",
+ "applicability": "laptop (laptop-x64-10.0.26200.7840-Client, 13th Gen Intel(R) Core(TM) i5-13420H)",
+ "roles": [
+  "main"
+ ],
+ "scenario": {
+  "initial": {
+   "process": "started by the laptop's tools/windows_machine/run-job.ps1 through cmd with standard output redirected"
+  },
+  "execution": {
+   "main": "probes/loader/loader.c, top to bottom"
+  },
+  "observation": {
+   "phase": "after each call"
+  }
+ },
+ "acceptance": {
+  "relation": "exact_rows",
+  "key": "s",
+  "rows": [
+   {
+    "s": "entry.calls_at_exe_entry",
+    "count": 1,
+    "calls": [
+     {
+      "reason": 1,
+      "reserved_null": false,
+      "instance_is_module_handle": true
+     }
+    ]
+   },
+   {
+    "s": "module_handle",
+    "by_name_nonnull": true,
+    "upper_case_same": true,
+    "upper_case_err": 57005,
+    "without_extension_same": true,
+    "without_extension_err": 57005
+   },
+   {
+    "s": "dll.base",
+    "at_preferred_base": true,
+    "dynamic_base": true,
+    "above_4gb": true,
+    "aligned_64k": true
+   },
+   {
+    "s": "dll.file_name",
+    "in_exe_directory": true,
+    "leaf": "loader_dll.dll"
+   },
+   {
+    "s": "dll.export",
+    "equals_import": true,
+    "err": 57005,
+    "missing_null": true,
+    "missing_err": 127
+   },
+   {
+    "s": "ldr.load_order",
+    "names": [
+     "probe.exe",
+     "ntdll.dll",
+     "KERNEL32.DLL",
+     "KERNELBASE.dll",
+     "loader_dll.dll"
+    ],
+    "count": 5,
+    "bases_equal_module_handles": 5
+   },
+   {
+    "s": "ldr.memory_order",
+    "names": [
+     "probe.exe",
+     "ntdll.dll",
+     "KERNEL32.DLL",
+     "KERNELBASE.dll",
+     "loader_dll.dll"
+    ],
+    "count": 5,
+    "bases_equal_module_handles": 5
+   },
+   {
+    "s": "ldr.init_order",
+    "names": [
+     "ntdll.dll",
+     "KERNELBASE.dll",
+     "KERNEL32.DLL",
+     "loader_dll.dll"
+    ],
+    "count": 4,
+    "bases_equal_module_handles": 4
+   },
+   {
+    "s": "ldr.first_is_exe",
+    "value": true
+   }
+  ]
+ },
+ "evidence": [
+  {
+   "evidence_id": "laptop-rows",
+   "category": "observed",
+   "source_ref": "runs lap-20261013T231059422Z-136bec80-112 and lap-20261013T231059422Z-136bec80-113: laptop, laptop-x64-10.0.26200.7840-Client, 13th Gen Intel(R) Core(TM) i5-13420H, probe sha256:2bc372b71143f8a74323f8ecac7f5a73ec622d6a329e9000647f5e779d6d8e04 (-112) and sha256:93a5ae454dab7f3c50cdada62a5d07e2f56791937fba8d500b727304b98fed96 (-113), the runners' two binaries; store/probe-runs/lap-20261013T231059422Z-136bec80-112/body-1.jsonl and body-2.jsonl and -113's, all four byte for byte alike; the rows -112's, raw",
+   "applicability": "the build and CPU observed",
+   "execution_ids": [
+    "loader-20261013T231059422Z-112-1",
+    "loader-20261013T231059422Z-112-2",
+    "loader-20261013T231059422Z-113-1",
+    "loader-20261013T231059422Z-113-2"
+   ]
+  },
+  {
+   "evidence_id": "ms-dllmain",
+   "category": "documented",
+   "applicability": "Windows 10 and later",
+   "source_ref": "https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain (page updated 2024-02-22; retrieved 2026-10-10)",
+   "quote": "lpReserved: If fdwReason is DLL_PROCESS_ATTACH, lpvReserved is NULL for dynamic loads and non-NULL for static loads."
+  }
+ ],
+ "open_questions": [
+  "apphelp.dll joined the loader lists of a binary's first execution on a runner and joins none on the laptop; whether it does for the game started by Steam is not observed.",
+  "The probe's DLL loaded at its preferred base on the laptop as on all 16 runner runs though it is ASLR-enabled; UnityPlayer.dll's base on Windows is not observed, and w2m places it at its preferred base when free.",
+  "ntdll's exports are not listed: GetProcAddress on ntdll stops the run."
+ ],
+ "sections": {
+  "probe": "probes/loader (Sprint 044)",
+  "implementation": "tools/guest_runtime/module.c",
+  "rows": "scripts/family_run.py loader",
+  "excluded": "none"
+ },
+ "history": "0.1.0 (Sprint 046) held the GitHub runners' rows under loader_rows, apphelp.dll dropped from a binary's first execution (16 runs); 0.2.0 (Sprint 384) the laptop's, the same two binaries, raw, the same rows; 0.1.0 is kept unchanged (the Decision of 2026-10-07)."
+}

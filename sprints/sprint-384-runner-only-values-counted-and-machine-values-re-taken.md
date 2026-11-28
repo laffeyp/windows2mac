@@ -3,7 +3,7 @@
 ```yaml
 ---
 id: 384
-status: active
+status: done
 phase: 6
 pass_kind: functional
 ---
@@ -135,4 +135,189 @@ time zone's three.
 
 ## result
 
-(builder fills)
+- **The count, in code.** `call_compare::Verdict::runner_only` (`crates/call_compare/src/lib.rs`): of the values
+  Windows varies, those every agreeing reference execution of which is a runner run, none a laptop run, each run marked
+  by its own `profile.txt` (`Reference.laptop`, `laptop_run`), not by its place in the set; `SetDivergence::agreeing`
+  names the agreeing runs. G3's two tests (`crates/call_compare/tests/call_compare.rs`) print the count beside
+  "conforms" and each value, and hold both runs to `store/batch_run/runner-only-values-2026-11-28.tsv` (the value as
+  `SetDivergence::text` gives it, the agreeing runner runs, what it waits on), naming each value one side has and the
+  other lacks; every listed value must name what it waits on, and the count is no gate on its own. The list's header
+  follows the stored stream's rule, its last "# Sprint N" line the card that last changed it
+  (`crates/w2m_vm/tests/batch_run.rs` `the_runner_only_lists_header_names_the_sprint_that_last_changed_it`, the rule now
+  one helper for both files). `.config/nextest.toml` shows the two tests' output when they pass (nextest's per-test
+  `success-output`, https://nexte.st/docs/configuration/per-test-overrides/, since 0.9.49), so G3's lines are in the
+  gates' own output. A unit test, `a_value_only_runner_runs_agree_with_is_named`, holds the rule with the runner run
+  last in the set.
+
+  Before (the baseline batch runs on this tree, 11:05-11:10Z, one vCPU and two alike), 8; after, 5:
+
+  | value (call index), field | seq | w2m (= the runner's, run 38216081440) | the 13 laptop runs | after |
+  |---|---|---|---|---|
+  | mono GetTimeZoneInformation (0), ret | 921 | 0 | 2 (ten c8814547), 1 (three 33b6423b) | gone: 2 on one vCPU, agreed by the ten; 1 on two, agreed by the three |
+  | mono WideCharToMultiByte (0), ret | 923 | 0x1b | 0x16 | gone: 0x16 |
+  | mono WideCharToMultiByte (1), ret | 924 | 0x1b | 0x16 | gone: 0x16 |
+  | UnityPlayer EnumDisplayDevicesA (2), ret, (NULL, 1) | 1545 | 0 | 1 | listed, waiting |
+  | EnumDisplayDevicesA (3)-(5), presence, (NULL, 2)-(NULL, 4) | 1546-1548 | none | 1 | listed, waiting |
+  | EnumDisplayDevicesA (6), presence, (NULL, 5) | 1549 | none | 0 | listed, waiting |
+
+  Each reads "13 of 14 reference executions disagree, 1 agree (run lap-20261014T032442034Z-c8814547-01 seq N)". The
+  five that stay wait on a laptop probe that stores display adapters 3 and 4, which waits on the user's Smart App
+  Control answer.
+- **The value table** (w2m before at HEAD acc91e69a's runtime, the laptop's row, w2m after; the laptop runs
+  `lap-20261013T231059422Z-136bec80-NNN`, both binaries' four bodies alike in every family):
+
+  | family (run) | call, argument | w2m before | the laptop's row | w2m after |
+  |---|---|---|---|---|
+  | time_and_error_mode (-180, -181) | GetLocalTime against GetSystemTime (local_time) | within a second, within the reads | neither | neither |
+  | | GetTimeZoneInformation (time_zone, time_zone.names) | ret 0, every bias 0, months 0, "Coordinated Universal Time" twice | ret 2, bias 480, standard bias 0, daylight bias -60 (18446744073709551556), months 11 and 3, "Pacific Standard Time", "Pacific Daylight Time" | the laptop's; ret 1 on the family runs' wall clock of 2026-11-28, 2 on the batch run's instruction clock |
+  | locale (-116, -117) | SystemTimeToTzSpecificLocalTime(NULL, 2026-10-11 06:51:41.378), and with wDayOfWeek 5 | out unchanged, day of week 0 | 2026-10-10 23:51:41.378, day of week 6 | the laptop's |
+  | | (NULL, 1601-01-01 00:00) | ret 1, out unchanged | ret 0, err 87, out untouched (42405 each) | the laptop's |
+  | | (NULL, 30827-12-31 23:59:59.999); (NULL, 2024-02-29 12:00) | 23:59; 12:00 | 15:59; 04:00 | the laptop's |
+  | loader (-112, -113) | ldr.load_order, memory_order, init_order | no apphelp.dll | no apphelp.dll | unchanged; held raw, no rule dropping it |
+  | paths (-132, -133) | GetFullPathNameW("x\CON") (full.device_name) | <cwd>\x\CON, part -3 (row excluded) | <cwd>\x\CON, part -3 | unchanged; the row held |
+  | file_attributes (-076, -077) | GetFileAttributesExW("."), (".\") size_low (ex.dot, ex.dot.backslash) | 4096 | 0 | 0 |
+  | | GetFileAttributesExW and GetFileAttributesW of "file\" (two trailing_backslash rows) | err 267 (rows excluded) | err 267 | unchanged; the rows held |
+  | process_parameters (-136, -137) | parent.environment version | 3 (dropped by the rule) | 3 | unchanged; held |
+  | | parent.standard_handles input_null | true (dropped) | true | unchanged; held |
+  | | parent.block, child.block region_size | 0x1000 | 0x6000 | 0x1000: not re-taken, still dropped |
+
+  w2m's six families print the laptop's body-1 byte for byte after the change, run 11:39Z, but for time_zone's ret (1,
+  the day's date in standard time, against the laptop's 2 of 2026-10-13). The rule's source:
+  `tools/guest_runtime/time_and_error_mode.c` gives the zone the rows' bias, biases, months and names, and the day and
+  hour of the United States' rule, 15 U.S.C. 260a(a) (2 a.m. on the second Sunday of March to 2 a.m. on the first
+  Sunday of November, local time; https://www.law.cornell.edu/uscode/text/15/260a), written in TIME_ZONE_INFORMATION's
+  day-in-month form (Microsoft Learn, TIME_ZONE_INFORMATION, updated 2024-02-22: wYear 0, wDayOfWeek, wDay the
+  occurrence 1-5, the transition hour): StandardDate {0, 11, 0, 1, 2}, DaylightDate {0, 3, 0, 2, 2}. Daylight time is
+  in effect at a UTC instant from 10:00 UTC on the second Sunday of March of its year to 09:00 UTC on the first Sunday
+  of November; GetTimeZoneInformation answers 2 then and 1 otherwise (Microsoft Learn, GetTimeZoneInformation, updated
+  2025-07-01: TIME_ZONE_ID_STANDARD and TIME_ZONE_ID_DAYLIGHT when the system operates in the range StandardDate or
+  DaylightDate covers), on w2m's own clock (`w2m_filetime_now`); GetLocalTime and SystemTimeToTzSpecificLocalTime
+  subtract the bias in effect at the converted time (Microsoft Learn, SystemTimeToTzSpecificLocalTime: NULL uses "the
+  currently active time zone", and daylight saving time is judged "for the local time to which the system time is to be
+  converted"). The current rule serves every year; Windows' dynamic rules for the years before 2007 are in no row.
+- **The families.** Six contract versions, each the prior one rewritten by `jq --indent 1` (which reproduces every prior
+  file byte for byte): version, summary, applicability, scenario, rows, derivation, evidence (the laptop runs, the
+  runners' two binaries), open questions, history; `windows.time.local_and_error_mode` 0.4.0, `windows.locale.locale`,
+  `windows.loader.static_import`, `windows.file.paths`, `windows.file.attributes` and `windows.process.parameters` 0.2.0.
+  Each prior version is unchanged (`each_retaken_contract_holds_its_laptop_runs_rows`). Six rows were added to
+  `store/family_runs/retaken-2026-11-27.tsv` by `printf`, three fields each by awk; `family_known .` moves 30 lines of
+  `store/family_runs/known-2026-10-29.tsv`, the six families' runs alone. Row rules:
+  - two of the Rust host's own in `crates/w2m_vm/tests/family_runs.rs` `derive`, each with a case in
+    `the_row_rules_derive_as_the_frozen_code_does`: `time_laptop_rows`, which is time_rows.derive with time_zone's ret
+    held as `standard_or_daylight` (1 or 2), since the return follows the date and the rows carry none; and
+    `parameters_laptop_rows`, which is parameters_rows keeping the parent's environment version and input_null, which
+    the laptop's four bodies give alike;
+  - loader is now raw, the laptop listing no apphelp.dll in either execution of either binary;
+  - paths keeps paths_rows, and file_attributes and locale stay raw.
+  `family_known` (`crates/w2m_vm/src/bin/family_known.rs`, `rows_named`): for a family the route table names, the
+  extract's exclusions stand only for the rows its re-taken contract does not hold, so paths' full.device_name and
+  file_attributes' two trailing-backslash rows are judged ("excluded 0").
+  `RETAKEN_DIFFERENCES` (`crates/windows_machine/tests/runner_families_on_the_laptop.rs`, 9 to 15) gains the six,
+  read from the test's own comparison: time_and_error_mode's three rows; locale's five local.* rows; file_attributes'
+  ex.dot and ex.dot.backslash (its binary's runner run is Server 2025's, which gives 267); process_parameters'
+  parent.standard_handles, parent.block and child.block, with parent.environment in the third list (it differs in 2
+  of 4 pairs, the runner's version 4 or 3 by execution); loader's three order rows in the third list alone (16 of 32
+  pairs, a runner binary's first execution listing apphelp.dll); and paths none (its binary's runner run is Server
+  2025's, equal to the laptop's).
+  Family runs: "272 of 274 family runs conform, 68 of 69 families in every run; the rest held by what they wait on" and
+  "on two vCPUs: 274 of 274 held as on one vCPU, 272 of them conforming", the two held being display's, as before.
+- **The game's runs, measured one change at a time** (`scratchpad/384/measure.sh`: `cargo build`, then the gates'
+  batch-run step, the stream against the stored one by `first-diff.sh`, varying cells and runtime-image addresses
+  aside). Runs, with their UTC windows:
+  - base (11:05:55-11:07:27Z): equal to Sprint 383's stored stream over 10,526 rows.
+  - tz, the zone alone (11:13:03-11:14:37Z): from row 915, GetTimeZoneInformation's ret 0 to 2; rows 917-918,
+    WideCharToMultiByte's 0x1b to 0x16; the calls in order to row 4437, parting at 4438 (QueryPerformanceCounter
+    where Sprint 383's rows hold ReleaseSemaphore, UnityPlayer.dll's job threads); 10,513 rows.
+  - GetLocalTime (11:15:04Z): equal to tz.
+  - SystemTimeToTzSpecificLocalTime (11:16:52Z): equal to tz.
+  - the directory size (11:18:36Z): equal to tz.
+  - closing (11:30:02Z): equal to them.
+  - ledger-nozone (11:38:00Z), the zone reverted with the directory size kept: equal to Sprint 383's stream over 10,526
+    rows.
+- **The instruction clock's start** (the card's amendment). `REFERENCE_START` (`crates/w2m_vm/src/bin/w2m-vm.rs`, and
+  `crates/w2m_vm/tests/run_loop.rs` 1378's copy) is 134_364_218_820_340_000, the FILETIME of laptop game run
+  lap-20261014T032442034Z-c8814547-01's run id's stamp, 2026-10-14T03:24:42.034Z. That is the job's start, before the
+  game tree's mirror and check. The run's exec.json, batch.txt, unity.log and trace record no start: the trace holds no
+  system-time read, and its only 1dd5b8-prefixed values are 7-digit returns, no FILETIMEs. Its profile.json `taken`,
+  2026-10-14T03:25:14.1195047Z, is the profile's time within the job, written before execution 1 (run-job.ps1 at
+  850111274, line 62, before the game loop at line 179). No job log is stored. A first form at `taken` (run clock,
+  12:11:37-12:13:19Z) moved the same rows, row 19 first (0x5b875d010683), and was put back by `cp`.
+  - The move alone, runs clock2 (12:22:19-12:23:51Z) and closingb (12:24:43-12:26:16Z), the two alike: the first
+    difference is row 19, EnterCriticalSection's a3, a register past its one parameter (0x5b9377931d84 where
+    0x52380188e8df8bc), then row 20.
+  - 155 rows differ. Every differing cell is past its function's parameters or above a 32-bit parameter's four bytes:
+    CreateFileMappingW's a4, whose low half is 0 in both. None is in a return or a last error, and the call order is
+    unchanged.
+  - The stop is as held.
+  - So the frozen host's stream is held to row 18 (`LAST_HELD_ROW` 28 to 18, `AT_THE_CUT` SetErrorMode and
+    EnterCriticalSection, the Decision "What judges the batch run after the re-takes": G3 the only correctness
+    judge): "the Rust stream equals the Python's rows 0-18 of 10505, to the laptop's start environment and clock
+    (0.2% held)".
+  - G3 conforms on the laptop's clock, and GetTimeZoneInformation still answers 2 at row 915 on one vCPU
+    (2026-10-14, daylight); closingb2's two-vCPU run answers 1 (the host's clock, 2026-11-28).
+  - On two vCPUs the clock is the host's, so GetTimeZoneInformation answers by the date of the run: 1 until
+    2027-03-14, the second Sunday of March by the US rule, then 2. A change in the two-vCPU count at a daylight-saving
+    boundary is the calendar, not a regression; today the three 33b6423b runs of 2026-11-28 agree with its 1.
+- **Frozen-host-era artifacts the change moves, each by its file's rule:**
+  - `store/batch_run/first-stop-calls-2026-11-28.tsv`: three header lines kept, a fourth, "# Sprint 384: ...", by
+    `printf`, and closingb's 10,513 rows by `cat` (`grep -v '^#' | cmp -` equal; 15 fields each, by awk).
+  - `store/batch_run/first-stop-2026-10-28.tsv`: rows 2-39 from the closing run, its header extended by `sed`: hvc 1
+    1146 to 1153, hvc 8 38942 to 38817, compiled 274860 to 274865, cut by no stencil 189 to 193, no stencil 178 to
+    185, blocks the host compiled 275637 to 275649, calls traced 10526 to 10513. Four runs alike; the clock moves none.
+  - `store/exit_ledger/differences-2026-10-29.tsv`, measured one change at a time:
+    - The zone moves the main process's ledger from its row 126, the process area's hash, to 3,287 lines from 3,281.
+      With the zone reverted the lines are Sprint 383's; with the directory size reverted alone they are unchanged.
+    - The clock then changes 293 of the 3,287 lines from row 5: 291 the process area's hash, 2 executed counts.
+    - The file is the test's lines for closingb, its header extended by `printf`.
+  - `crates/guest_runtime/tests/python_image.rs` `DEPARTURES` 22 to 24: file_attributes.c and time_and_error_mode.c,
+    each with its reason.
+- **The gates' selection** (the card's second amendment). `scripts/gates.sh` 89's whole-workspace pattern gains
+  `\.config/`, with its reason above it (nextest reads `.config/nextest.toml` for every test binary). Shown by `--plan`
+  with `GATES_CHANGED=.config/nextest.toml`:
+  - before the edit: "gates: Rust tests: none (no crate changed)";
+  - after it: "gates: Rust tests: all (an input outside one crate changed)";
+  - with `.config/nextest.toml` itself changed (a comment line appended, backup
+    `scratchpad/plants/384/nextest.toml.backup`, restored by `cp`, `cmp` equal): the same, all.
+- **File count** (`WORKING_AGREEMENT.md` 301): 8 created and 17 modified, with this card and the gates' rows.
+  - Created: the six contract versions, the runner-only list and `.config/nextest.toml`.
+  - Modified: `call_compare` lib.rs and tests, `python_image.rs`, `family_known.rs`, `batch_run.rs`,
+    `family_runs.rs`, `runner_families_on_the_laptop.rs`, `w2m-vm.rs`, `run_loop.rs`, `scripts/gates.sh`, the two
+    C files and five store files (`first-stop-2026-10-28.tsv`, `first-stop-calls-2026-11-28.tsv`,
+    `differences-2026-10-29.tsv`, `known-2026-10-29.tsv`, `retaken-2026-11-27.tsv`).
+  - Over 10, one concept: the values w2m answers as the runner where a laptop row answers otherwise, their count and
+    their contracts. Split, the count's list would fail on the time zone's three until the second part landed.
+- **Plant 1** "the one-vCPU run: values w2m shares with runner runs alone that
+  store/batch_run/runner-only-values-2026-11-28.tsv does not list: [(\"UnityPlayer.dll!EnumDisplayDevicesA call 6
+  missing: Windows 0x0, w2m none: 13 of 14 reference executions disagree, 1 agree (run
+  lap-20261014T032442034Z-c8814547-01 seq 1549)\", \"38216081440\")]". The same is named for "the two-vCPU run".
+  - Judges: `call_compare::the_rust_hosts_stream_conforms_to_windows_as_far_as_it_runs` and
+    `the_rust_hosts_stream_on_two_vcpus_has_no_value_divergence`, exit 100.
+  - Live 11:48:36-11:48:38Z, and again on the formatted tree at 12:18:35-12:18:38Z.
+  - Method: backup `scratchpad/plants/384/runner-only-values.backup` (and `.backup2`); the list's last row cut by
+    `sed '$d'`; restored by `cp`, `cmp` equal; logs `plant1.log`, `plant1b.log`.
+- **Plant 2** "time_and_error_mode	38206225386	ended; row \"time_zone\": bias reference 480, target 0
+  (windows.time.local_and_error_mode@0.4.0)	(which store/family_runs/sweep-held-2026-10-29.tsv does not hold)". The
+  same is named for 38206227300.
+  - Judge: `family_runs::every_family_run_conforms_or_is_held_by_what_it_waits_on`, exit 100.
+  - Live 11:41:24-11:42:33Z, and again at 12:18:50-12:20:00Z.
+  - Method: backup `time_and_error_mode.c.backup` (`.backup2`); `time_and_error_mode.c` 125's Bias written 0 by a
+    one-line `sed`; every family run on one and two vCPUs (`scratchpad/384/family-runs.sh`), then the judge under
+    `W2M_REQUIRE_CASE_RUNS=1`; restored by `cp`, `cmp` equal; logs `plant2.log`, `plant2b.log`.
+- **Plant 3** "file_attributes	38087355443	ended; row \"ex.dot\": size_low reference 0, target 4096
+  (windows.file.attributes@0.2.0)	(which store/family_runs/sweep-held-2026-10-29.tsv does not hold)". The same is
+  named for 38087357359.
+  - Judge: the same, exit 100.
+  - Live 11:42:43-11:43:52Z, and again at 12:20:00-12:21:07Z.
+  - Method: backup `file_attributes.c.backup` (`.backup2`); `file_attributes.c` 50's directory size set back to 4096
+    by a one-line `sed`; the runs and the judge as for plant 2; restored by `cp`, `cmp` equal; logs `plant3.log`,
+    `plant3b.log`.
+- **Earlier gates runs**, each kept in `store/gates/passes.tsv`:
+  - 11:59:56Z, exit 0 in 595 s, root=2f6743a2d: before the clock and the selection, the runner's date in place.
+  - 12:42:22Z, exit 0 in 591 s, root=df43366f3: on the run id's stamp, before the selection.
+  - A third, started for the selection change, was stopped by the builder at its batch-run step, with no pass row, to
+    correct closingb's window in the stored stream's header.
+- **Gates:** `exit 0 in 593 s	all	2026-11-28T13:29:08Z	sprint 384	3211a5d96c33b280464e81e5fb4ecc71a4f81986	5b5f9502e0d4f59e9fca8f497430d6d0c60e248583a7569a84521416f17d48e8	root=9f989ebd538829a2de31dade98fc1c1adc5cea48	rust=all python=0 samples=1	base=7fa0e04d934311452ea4f1d6d83ce34b16266d1c` (the supervisor's rerun; the builder's 595 s row of 12:58:32Z at the same root matched the 11:59:56Z row's seconds)
+  (507 tests run, 507 passed, 1 skipped). G3 in its output: "the Rust host's 10513 calls: conforms, 0 defects, 0 past
+  the cut (0 for the frozen host's same rows), 0 scheduling, 25 values Windows varies, 5 of them w2m shares with runner
+  runs alone"; "the Rust host's 10469 calls on two vCPUs: conforms, 0 defects, 0 past the cut, 0 scheduling, 24 values
+  Windows varies, 5 of them w2m shares with runner runs alone".

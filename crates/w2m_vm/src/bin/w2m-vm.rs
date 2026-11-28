@@ -718,10 +718,14 @@ mod run {
     ];
     /// `BATCH_ARGUMENTS` (scripts/run_frontier.py 64)
     const BATCH_ARGUMENTS: &str = "-batchmode -nographics -logFile \"C:\\w2m\\unity.log\"";
-    /// `CLOCK_RATE` and `REFERENCE_START` (scripts/run_frontier.py 68-69): instructions a second, and game run
-    /// 38216081440's start as a FILETIME
+    /// `CLOCK_RATE` and `REFERENCE_START` (scripts/run_frontier.py 68-69): instructions a second, and the reference
+    /// run's start as a FILETIME: to Sprint 383 runner game run 38216081440's, 2026-10-12T07:08:12Z
+    /// (134_362_624_920_000_000); from Sprint 384 laptop game run lap-20261014T032442034Z-c8814547-01's, its run id's
+    /// stamp, 2026-10-14T03:24:42.034Z, the job's start before the game tree's mirror and check: the run's exec.json,
+    /// batch.txt, unity.log and trace record no other start (its profile.json's `taken`, 03:25:14.1195047Z, is the
+    /// profile's time within the job, before execution 1)
     const CLOCK_RATE: u64 = 1_400_000_000;
-    const REFERENCE_START: u64 = 134_362_624_920_000_000;
+    const REFERENCE_START: u64 = 134_364_218_820_340_000;
 
     /// The clock the batch run's start takes on `vcpus` vCPUs (Sprint 367; the Decision "Step 6's order after G2,
     /// weighed again at Sprint 366"): `run_frontier.py`'s instruction clock on one, as from Sprint 186; the wall clock

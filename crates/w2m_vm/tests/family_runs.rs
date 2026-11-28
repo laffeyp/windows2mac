@@ -369,6 +369,47 @@ fn derive(family: &str, rule: &str, printed: Vec<Row>) -> Result<Vec<Row>, Strin
             rows = windows_rows(rows)?;
             drop_keys(&mut rows, &["class.register"], &["after_first"]);
         }
+        // Sprint 384, for contracts/windows.time.local_and_error_mode 0.4.0, the laptop's rows: time_rows.derive, and
+        // time_zone's `ret` as whether it names standard or daylight time (1 or 2), since GetTimeZoneInformation's
+        // return follows the date of the run (the laptop's rows of 2026-10-13, 2; w2m's family runs on the day's wall
+        // clock) and the rows carry no date
+        "time_laptop_rows" => {
+            rows = derive(family, "time_rows.derive", rows)?;
+            for r in &mut rows {
+                if name(r) == "time_zone" {
+                    let ret = int(r, "ret")?;
+                    r.remove("ret");
+                    r.insert("standard_or_daylight".into(), Value::Bool(matches!(ret, 1 | 2)));
+                }
+            }
+        }
+        // Sprint 384, for contracts/windows.process.parameters 0.2.0, the laptop's rows: parameters_rows, but the
+        // parent's environment keeps its version and its standard handles their input_null, which the laptop's four
+        // bodies give alike (3; true), where the runners' cmd gave 4 and an input handle
+        "parameters_laptop_rows" => {
+            let kept: Vec<(String, Option<Value>, Option<Value>)> = rows
+                .iter()
+                .map(|r| {
+                    (
+                        name(r).to_string(),
+                        r.get("version").cloned(),
+                        r.get("input_null").cloned(),
+                    )
+                })
+                .collect();
+            rows = derive(family, "parameters_rows", rows)?;
+            for (r, (s, version, input_null)) in rows.iter_mut().zip(kept) {
+                match (s.as_str(), version, input_null) {
+                    ("parent.environment", Some(v), _) => {
+                        r.insert("version".into(), v);
+                    }
+                    ("parent.standard_handles", _, Some(v)) => {
+                        r.insert("input_null".into(), v);
+                    }
+                    _ => {}
+                }
+            }
+        }
         other => return Err(format!("row rule {other} is not ported")),
     }
     Ok(rows)
@@ -801,6 +842,43 @@ fn the_row_rules_derive_as_the_frozen_code_does() {
             {"s": "class.register_ex", "atom_in_range": true, "err": 57005},
             {"s": "class.register", "atom_in_range": true, "err": 57005},
             {"s": "class.other", "after_first": true}
+        ])
+    );
+    // Sprint 384: the time zone's return as standard-or-daylight, the child's family still its one row; the
+    // parameters' environment version and input_null kept, the rest as parameters_rows
+    assert_eq!(
+        derived(
+            "time_and_error_mode",
+            "time_laptop_rows",
+            serde_json::json!([{"s": "time_zone", "ret": 2, "bias": 480}, {"s": "time_zone.names", "ret": 0}])
+        ),
+        serde_json::json!([{"s": "time_zone", "standard_or_daylight": true, "bias": 480}, {"s": "time_zone.names",
+            "ret": 0}])
+    );
+    assert_eq!(
+        derived(
+            "time_and_error_mode",
+            "time_laptop_rows",
+            serde_json::json!([{"s": "time_zone", "ret": 0}])
+        ),
+        serde_json::json!([{"s": "time_zone", "standard_or_daylight": false}])
+    );
+    assert_eq!(
+        derived(
+            "process_parameters",
+            "parameters_laptop_rows",
+            serde_json::json!([
+                {"s": "parent.environment", "inside": false, "version": 3},
+                {"s": "parent.standard_handles", "input_is_std": true, "input_null": true, "error_null": false},
+                {"s": "child.environment", "version": 3},
+                {"s": "child.block", "region_size": "0x6000"}
+            ])
+        ),
+        serde_json::json!([
+            {"s": "parent.environment", "inside": false, "version": 3},
+            {"s": "parent.standard_handles", "input_is_std": true, "input_null": true},
+            {"s": "child.environment", "version": 3},
+            {"s": "child.block"}
         ])
     );
     let unknown = derive("threads", "thread_rows", Vec::new()).unwrap_err();

@@ -35,6 +35,52 @@ fn calls(text: &str) -> Vec<&str> {
     text.lines().filter(|l| !l.is_empty()).collect()
 }
 
+/// The values Windows varies that the Rust host's batch run shares with runner runs alone (Sprint 384;
+/// `Verdict::runner_only`), held: each row the value as `SetDivergence::text` gives it, the runner runs that agree, and
+/// what the value waits on. Its header's last "# Sprint N" line names the card that last changed it
+/// (`crates/w2m_vm/tests/batch_run.rs`), so a change in the count fails here until the list is regenerated with the
+/// change named.
+const RUNNER_ONLY: &str = "store/batch_run/runner-only-values-2026-11-28.tsv";
+
+/// `RUNNER_ONLY`'s rows: (value, agreeing runner runs, what it waits on).
+fn runner_only_list(root: &Path) -> Vec<(String, String, String)> {
+    fs::read_to_string(root.join(RUNNER_ONLY))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| match l.split('\t').collect::<Vec<_>>()[..] {
+            [value, runs, waits] => (value.to_string(), runs.to_string(), waits.to_string()),
+            _ => panic!("{RUNNER_ONLY}: a row of 3 columns, not {l:?}"),
+        })
+        .collect()
+}
+
+/// A run's values only runner runs show are `RUNNER_ONLY`'s, value for value with the same runs, each listed value
+/// naming what it waits on, so one more or one fewer fails naming it. The count is no gate on its own: a listed value
+/// stays as long as what it waits on.
+fn assert_runner_only_is_listed(root: &Path, v: &Verdict, run: &str) {
+    let ours: Vec<(String, String)> = v
+        .runner_only()
+        .iter()
+        .map(|s| (s.text(), s.agreeing().join(" ")))
+        .collect();
+    let listed = runner_only_list(root);
+    let theirs: Vec<(String, String)> = listed.iter().map(|(t, r, _)| (t.clone(), r.clone())).collect();
+    let only_ours: Vec<&(String, String)> = ours.iter().filter(|x| !theirs.contains(x)).collect();
+    let only_listed: Vec<&(String, String)> = theirs.iter().filter(|x| !ours.contains(x)).collect();
+    assert!(
+        only_ours.is_empty() && only_listed.is_empty(),
+        "{run}: values w2m shares with runner runs alone that {RUNNER_ONLY} does not list: {only_ours:#?}\nvalues it \
+         lists that the run does not show: {only_listed:#?}"
+    );
+    for (value, _, waits) in &listed {
+        assert!(
+            !waits.is_empty() && waits != "-",
+            "{RUNNER_ONLY}: {value} names nothing it waits on"
+        );
+    }
+}
+
 /// Every divergence a verdict holds, the scheduling ones too: a stopped run's paired threads end early, so their tails
 /// read as scheduling, where a defect that stopped a thread early would also land (reviewer-3's Medium 2 of its review
 /// of Sprints 212-214); held whole to the frozen host's same rows, none can hide
@@ -179,15 +225,20 @@ fn the_rust_hosts_stream_conforms_to_windows_as_far_as_it_runs() {
     let w = windows.judge(&stream(&theirs, &their_strings)).unwrap();
     println!(
         "the Rust host's {} calls: {}, {} defects, {} past the cut ({} for the frozen host's same rows), {} \
-         scheduling, {} values Windows varies",
+         scheduling, {} values Windows varies, {} of them w2m shares with runner runs alone",
         ours.len(),
         v.verdict().as_str(),
         v.defects().len(),
         v.past_cut().len(),
         w.past_cut().len(),
         v.scheduling().len(),
-        v.varies().len()
+        v.varies().len(),
+        v.runner_only().len()
     );
+    for d in v.runner_only() {
+        println!("runner only: {}", d.text());
+    }
+    assert_runner_only_is_listed(&root, &v, "the one-vCPU run");
     let (ours_all, theirs_all) = (texts(&v), texts(&w));
     let only_ours: Vec<&String> = ours_all.iter().filter(|d| !theirs_all.contains(d)).collect();
     let only_theirs: Vec<&String> = theirs_all.iter().filter(|d| !ours_all.contains(d)).collect();
@@ -242,14 +293,20 @@ fn the_rust_hosts_stream_on_two_vcpus_has_no_value_divergence() {
         .unwrap();
     let thread = |t: Option<u64>| t.map_or("no w2m thread".to_string(), |t| format!("w2m thread {t}"));
     println!(
-        "the Rust host's {} calls on two vCPUs: {}, {} defects, {} past the cut, {} scheduling, {} values Windows varies",
+        "the Rust host's {} calls on two vCPUs: {}, {} defects, {} past the cut, {} scheduling, {} values Windows \
+         varies, {} of them w2m shares with runner runs alone",
         calls(&trace).len(),
         v.verdict().as_str(),
         v.defects().len(),
         v.past_cut().len(),
         v.scheduling().len(),
-        v.varies().len()
+        v.varies().len(),
+        v.runner_only().len()
     );
+    for d in v.runner_only() {
+        println!("runner only on two vCPUs: {}", d.text());
+    }
+    assert_runner_only_is_listed(&root, &v, "the two-vCPU run");
     for (class, list) in [("past the cut", v.past_cut()), ("scheduling", v.scheduling())] {
         for d in list {
             assert!(!d.is_value(), "a value divergence sorted as {class}: {}", d.text());

@@ -86,9 +86,10 @@ touched '^store/(batch_run|family_runs)/' && crates=$(printf '%s\nw2m_vm\n' "$cr
 rust=none
 if [ $all = 1 ]; then
   rust=all; why="--all"
-elif touched '^(Cargo\.(toml|lock)|\.cargo/|rust-toolchain\.toml|scripts/sign_and_run\.sh|corpus/|signals/|harness/|probes/|specs/|tools/|tests/data/|store/|build\.rs)' '^store/(runs|gates|batch_run|family_runs)/'; then
+elif touched '^(Cargo\.(toml|lock)|\.cargo/|\.config/|rust-toolchain\.toml|scripts/sign_and_run\.sh|corpus/|signals/|harness/|probes/|specs/|tools/|tests/data/|store/|build\.rs)' '^store/(runs|gates|batch_run|family_runs)/'; then
   # the cargo runner, the toolchain and corpus/ (read by crates/pe_image/tests/llvm_objdump.rs 266) are inputs of every
-  # test binary (Sprint 171; reviewer-2's Medium 1: Sprint 168 changed the runner and ran no Rust test)
+  # test binary (Sprint 171; reviewer-2's Medium 1: Sprint 168 changed the runner and ran no Rust test); and from Sprint
+  # 384 .config/, whose nextest.toml nextest reads for every test binary it runs (reviewer-4's sixty-first review)
   rust=all; why="an input outside one crate changed"
 # a document three tests read from the repository's root (Sprint 323): a change to it alone runs the list in
 # `scripts/tree-tests.txt`, which holds them, through `scripts/test-filter.sh` with no crate named

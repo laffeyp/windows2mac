@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (C) 2026 Peter Laffey
+# G3's lines in the gates' output (Sprint 384): the batch run's verdict against the Windows runs on one vCPU and on two,
+# each with the count of the values Windows varies that w2m shares with runner runs alone, printed when the tests pass
+# (nextest's per-test `success-output`, https://nexte.st/docs/configuration/per-test-overrides/), so every close quotes
+# the count beside "conforms" from its own gates run.
+[[profile.default.overrides]]
+filter = 'package(call_compare) & test(/^the_rust_hosts_stream/)'
+success-output = "immediate"

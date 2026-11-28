@@ -67,7 +67,7 @@ fn the_image_rust_builds_is_the_python_builds_byte_for_byte() {
 
 /// The C files the working tree changes from `FROZEN`'s, each with the sprint and the reason; the image the VM runs
 /// is the frozen one with these changes, which their own tests judge (Sprint 272).
-const DEPARTURES: [(&str, &str); 22] = [
+const DEPARTURES: [(&str, &str); 24] = [
     (
         "tools/guest_runtime/block_compiler.c",
         "Sprint 284: a dispatch pair stored whole by one stp; Sprint 286: way 0 read whole by one ldp",
@@ -102,6 +102,11 @@ const DEPARTURES: [(&str, &str); 22] = [
         "tools/guest_runtime/file.c",
         "Sprint 355: Get/SetHandleInformation on a pipe read and change its flags through w2m_object_flags, which does \
          both under the handle table's lock, not through a pointer into the slots' flags used after the lookup returned",
+    ),
+    (
+        "tools/guest_runtime/file_attributes.c",
+        "Sprint 384: a directory's size 0, the laptop's volume (rows ex.dot, ex.dot.backslash), where the runners' gave \
+         4096",
     ),
     (
         "tools/guest_runtime/heap.c",
@@ -220,6 +225,12 @@ const DEPARTURES: [(&str, &str); 22] = [
          only on an armed thread not BLOCKED, by compare-and-swap, w2m_block clearing it by one exchange, so a thread \
          running guest code on another vCPU takes no mark; w2m_wait_again marks the running thread; Sprint 356's \
          amendment: W2mThreadEnd abandons every mutex its thread owns before the host's THREAD_END",
+    ),
+    (
+        "tools/guest_runtime/time_and_error_mode.c",
+        "Sprint 384: the zone the laptop's, Pacific (bias 480, daylight bias -60, the United States' rule of 15 U.S.C. \
+         260a), GetTimeZoneInformation standard or daylight by w2m's clock, GetLocalTime and \
+         SystemTimeToTzSpecificLocalTime less the bias in effect",
     ),
     (
         "tools/guest_runtime/version.c",
