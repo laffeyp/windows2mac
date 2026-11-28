@@ -1419,12 +1419,13 @@ mod run {
             tsv += &format!("vcpus\t{vcpus}\n");
         }
         if let Stop::HostRequest { op, .. } = out.stop {
-            // the request's arguments on the transport page (vm_backend 3808-3812); HOST_MODULE's name is UTF-16 at a0,
-            // a1 characters (3892-3893)
-            use guest_runtime::layout::{MONITOR_SIZE, TRANSPORT_OFF};
+            // the request's arguments on the transport page (vm_backend 3808-3812), the stopping vCPU's own (Sprint 387;
+            // the vCPU served last for a stop no vCPU made, as `Guest::called_service` reads); HOST_MODULE's name is
+            // UTF-16 at a0, a1 characters (3892-3893)
+            let transport = out.stopped_on.unwrap_or(guest.served.vcpu).transport;
             let mem = guest.memory.as_slice();
             let word = |k: u64| {
-                let at = (MONITOR_SIZE + TRANSPORT_OFF + 8 * k) as usize;
+                let at = (transport + 8 * k) as usize;
                 u64::from_le_bytes(mem[at..at + 8].try_into().unwrap())
             };
             let (a0, a1, a2) = (word(1), word(2), word(3));

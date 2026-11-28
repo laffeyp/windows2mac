@@ -14,7 +14,7 @@ use guest_runtime::layout::{
     AP_READ_ONLY, BLOCK, CACHE_FILE_SIZE, CACHE_FILE_VA, CODE_CACHE, CURRENT_ENTRY, E_X, HEAP_SIZE, IPA_BASE,
     MONITOR_DATA, MONITOR_SIZE, MONITOR_VA, PAGE, PROCESS_VA, RECON_COUNT, RECON_ENTRIES, RECON_TABLE, RUN_TABLE,
     RUNTIME_STACK, RUNTIME_STACK_SIZE, SLICE_UNTIL, SPLIT_TABLES, SPLIT_TABLES_SIZE, STATE_OFF, TIME_SLICE,
-    TRANSLATION_TABLES, VM_COMPILER,
+    TRANSLATION_TABLES, TRANSPORT_OFF, VM_COMPILER,
 };
 use guest_runtime::services::{Lock, Service};
 use pe_loader::{Loaded, THUNK_BASE};
@@ -1269,12 +1269,15 @@ impl Guest {
     }
 
     /// vCPU `k`'s private chain (`k` from 1; the per-vCPU pages design, form B; Sprint 315): in its `VCPU_STRIDE` slot of
-    /// the monitor area, its 18 pages, the monitor data page, the state block and the 16 runtime stack pages, at the
-    /// same guest addresses as vCPU 0's, the first two copied from vCPU 0's with the set-once words; then its own
-    /// level-0 table and each table on the walk to those pages, a copy of the shared table, or a 2 MB block expanded
-    /// into its pages with the block's attributes, the vCPU's leaves put in. Every other entry is the shared table's, so
-    /// every other address maps as on vCPU 0. Made before any run of vCPU `k`, with the tables vCPU 0 walks unchanged.
-    /// The `TTBR0_EL1` value, the table's base with CnP 0, and the vCPU's pages.
+    /// the monitor area, its 19 pages, the monitor data page, the state block, the 16 runtime stack pages and, from
+    /// Sprint 387, the transport page (the 19th, `slot + 18 * PAGE`, mapped at `PROCESS_VA + TRANSPORT_OFF`; card 1 of
+    /// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`), at the same guest addresses as vCPU 0's, the
+    /// first two copied from vCPU 0's with the set-once words; the transport page holds none, `w2m_host` writing each
+    /// request whole before its `hvc #8`. Then its own level-0 table and each table on the walk to those pages, a copy
+    /// of the shared table, or a 2 MB block expanded into its pages with the block's attributes, the vCPU's leaves put
+    /// in; the transport page lies in the state block's 2 MB, so it adds no table. Every other entry is the shared
+    /// table's, so every other address maps as on vCPU 0. Made before any run of vCPU `k`, with the tables vCPU 0 walks
+    /// unchanged. The `TTBR0_EL1` value, the table's base with CnP 0, and the vCPU's pages.
     pub fn private_chain(&self, k: u64) -> Result<(u64, VcpuPages), String> {
         use guest_runtime::layout::{MAX_VCPUS, VCPU_AREA, VCPU_STRIDE};
         const TABLES: u64 = 8;
@@ -1288,6 +1291,7 @@ impl Guest {
             monitor: slot,
             state: slot + PAGE,
             stack: slot + 2 * PAGE,
+            transport: slot + (2 + stack_pages) * PAGE,
         };
         // the private pages: (guest address, memory offset); the first two start as vCPU 0's
         let mut private = vec![
@@ -1295,6 +1299,7 @@ impl Guest {
             (PROCESS_VA + STATE_OFF, pages.state),
         ];
         private.extend((0..stack_pages).map(|i| (MONITOR_VA + RUNTIME_STACK + i * PAGE, slot + (2 + i) * PAGE)));
+        private.push((PROCESS_VA + TRANSPORT_OFF, pages.transport));
         let mut page = vec![0u8; PAGE as usize];
         for (from, to) in [
             (VcpuPages::FIRST.monitor, pages.monitor),
@@ -1304,7 +1309,7 @@ impl Guest {
             mem.write(to, &page);
         }
         // the tables, after the pages, each made once: (level, the address bits above the level's reach) -> offset
-        let first_table = slot + (2 + stack_pages) * PAGE;
+        let first_table = pages.transport + PAGE;
         if first_table + TABLES * PAGE > slot + VCPU_STRIDE {
             return Err(format!("vCPU {k}: {TABLES} tables after its pages outgrow its slot"));
         }

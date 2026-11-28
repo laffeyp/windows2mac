@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 
 use guest_runtime::layout::{
     CODE_CACHE, CODE_CACHE_SIZE, DISPATCH_TABLE, MONITOR_DATA, MONITOR_SIZE, MONITOR_VA, PROCESS_VA, RUN_ENTRY,
-    RUN_TABLE, RUNTIME_IMAGE, RUNTIME_IMAGE_SIZE, SLICE_UNTIL, TEB_OFF, TRANSPORT_OFF, VM_COMPILER, VMC_LOG,
-    VMC_LOG_ENTRY,
+    RUN_TABLE, RUNTIME_IMAGE, RUNTIME_IMAGE_SIZE, SLICE_UNTIL, TEB_OFF, VM_COMPILER, VMC_LOG, VMC_LOG_ENTRY,
 };
 use hypervisor::{Exit, HvError, Reg, Vcpu, Vm};
 use pe_loader::Loaded;
@@ -1838,9 +1837,12 @@ struct Entry {
 /// in a host service, its own kick's wait among them, runs none; its cancel stays pending, so its next `hv_vcpu_run`
 /// returns at once and its turn's start ends the suspended thread's slice. Waiting on the word alone, two vCPUs whose
 /// threads suspend each other at once each waited in its own service for the other for ever.
-/// The request's `answer` is written again into the transport page once the word is the guest's: `w2m_host` reads
-/// `t->result` after its `hvc #8`, and another vCPU's guest may make its own request while the word is out (reviewer-3's
-/// Low 1 at 330). `k32_SuspendThread` reads nothing else across the request but its own thread's suspend count.
+/// The request's `answer` is written again into the requesting vCPU's own transport page once the word is the guest's:
+/// `w2m_host` reads `t->result` after its `hvc #8`, and when one page served every vCPU another vCPU's guest could make
+/// its own request there while the word was out (reviewer-3's Low 1 at 330). From Sprint 387 the page is this vCPU's
+/// own (`place.pages.transport`), which no other vCPU writes, so the rewrite leaves the serve's answer as it was; card
+/// 12 of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` removes it. `k32_SuspendThread` reads nothing
+/// else across the request but its own thread's suspend count.
 fn kick_and_wait(lock: &GuestLock<'_>, place: Place<'_>, owner: u32, entry: u64, answer: u64) {
     let mem = lock.view();
     let own = owner_of(place.k);
@@ -1854,7 +1856,7 @@ fn kick_and_wait(lock: &GuestLock<'_>, place: Place<'_>, owner: u32, entry: u64,
         }
     }
     if released && crate::monitor_code::take_word_for_guest(mem, own, &|| place.stopping.stopped()) {
-        mem.write_u64(MONITOR_SIZE + TRANSPORT_OFF + 56, answer);
+        mem.write_u64(place.pages.transport + 56, answer);
     }
 }
 
@@ -2380,7 +2382,7 @@ fn vcpu_loop(
                     None => pc,
                 };
                 let request = (exit.hvc_immediate() == Some(8)).then(|| {
-                    let t = MONITOR_SIZE + TRANSPORT_OFF;
+                    let t = pages.transport;
                     let w = |i: u64| mem.read_u64(t + 8 * i);
                     [w(0), w(1), w(2), w(3), w(4), 0, 0]
                 });
@@ -2445,7 +2447,11 @@ fn vcpu_loop(
             continue; // on at the hvc's return
         }
         if number == 8 {
-            let op = mem.read_u64(MONITOR_SIZE + TRANSPORT_OFF);
+            // the request on this vCPU's own transport page (Sprint 387; card 1 of
+            // `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`), which `serve` below reads and answers
+            // through `served.vcpu`, these pages
+            let transport = pages.transport;
+            let op = mem.read_u64(transport);
             if !compiling {
                 let why = "a run without the host's compiler serves no host request".into();
                 break Stop::HostRequest { op, pc, why };
@@ -2454,7 +2460,7 @@ fn vcpu_loop(
             // counted by its op when the word's holder is this vCPU's owner, one load; and in a timed run its class and
             // call site written to this vCPU's `RUNTIME_REQUEST`, which the taking in hand carries to its entry at its
             // release
-            let class = request_class(op, mem.read_u64(MONITOR_SIZE + TRANSPORT_OFF + 8));
+            let class = request_class(op, mem.read_u64(transport + 8));
             if crate::monitor_code::runtime_word_holder(mem) == crate::monitor_code::vcpu_owner(mem, md) {
                 *out.requests_under_word.entry(op).or_default() += 1;
                 if time_runtime_word {
@@ -2472,17 +2478,17 @@ fn vcpu_loop(
             let guest: &mut Guest = guest;
             let threads = guest.served.threads.len();
             let (sub, a0, current) = (
-                mem.read_u64(MONITOR_SIZE + TRANSPORT_OFF + 8),
-                mem.read_u64(MONITOR_SIZE + TRANSPORT_OFF + 16),
+                mem.read_u64(transport + 8),
+                mem.read_u64(transport + 16),
                 crate::threads::current_tid(guest),
             );
             let served = crate::host_request::serve(guest, vcpu, &counts);
             if let Some(l) = &mut guest.exit_ledger {
-                let (t, mem) = (MONITOR_SIZE + TRANSPORT_OFF, crate::guest::memory_view(&guest.memory));
+                let (t, mem) = (transport, crate::guest::memory_view(&guest.memory));
                 l.answered(mem.read_u64(t + 48), mem.read_u64(t + 56));
             }
             if op == HOST_THREAD && matches!(sub, THREAD_EXIT_STUB | THREAD_END | THREAD_EXIT_CODE) && served.is_ok() {
-                let answer = guest.memory_view().read_u64(MONITOR_SIZE + TRANSPORT_OFF + 56);
+                let answer = guest.memory_view().read_u64(transport + 56);
                 records.thread_requests.push(ThreadRequest {
                     sub,
                     a0,
@@ -2877,7 +2883,7 @@ fn vcpu_loop(
 #[cfg(test)]
 mod tests {
     use super::known_block;
-    use guest_runtime::layout::{MONITOR_SIZE, RUN_TABLE, TRANSPORT_OFF};
+    use guest_runtime::layout::RUN_TABLE;
 
     /// Sprint 386: each request class's name is `runtime.h`'s for its number, the ops of its host and file enums and the
     /// sub-requests of THREAD, EXCEPTION and KERNEL, read from the header's enums (an item `NAME = N` or the last + 1).
@@ -3238,9 +3244,10 @@ mod tests {
     }
 
     /// A kick gives the requesting guest back its word and its answer (Sprint 330; reviewer-3's Low 1 at 330): the guest
-    /// holds the word at its `hvc #8`, the kick lets it go for the wait, and another vCPU's request may write the
-    /// transport page meanwhile; after the kick the word is the guest's again and the transport holds the kick's answer.
-    /// Owner 2 has no vCPU here, so nothing is stopped and the wait ends at once.
+    /// holds the word at its `hvc #8`, the kick lets it go for the wait, and its transport page is written meanwhile
+    /// (another vCPU's request, while one page served every vCPU; from Sprint 387 the page is the requesting vCPU's own,
+    /// `place.pages.transport`, and the write stands for any); after the kick the word is the guest's again and its own
+    /// transport holds the kick's answer. Owner 2 has no vCPU here, so nothing is stopped and the wait ends at once.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn a_kick_gives_the_guest_back_its_word_and_its_answer() {
@@ -3260,8 +3267,8 @@ mod tests {
         };
         let mem = lock.view();
         let word = mem.atomic_u32(RUN_TABLE + RUNTIME_LOCK);
-        let answer_at = MONITOR_SIZE + TRANSPORT_OFF + 56;
-        // the guest's hold at its request, and another request's answer written over this one's
+        let answer_at = place.pages.transport + 56;
+        // the guest's hold at its request, and a word written over its answer
         word.store(super::owner_of(0), Ordering::Relaxed);
         mem.write_u64(answer_at, 0xBAD);
         super::kick_and_wait(&lock, place, 2, crate::threads::entry(1), 7);

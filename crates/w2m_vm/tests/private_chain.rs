@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Peter Laffey
 //! Each vCPU's own pages at the shared addresses (Sprint 315; the per-vCPU pages design, form B, and its card 2; the
 //! frozen host's Sprint 104 judge): two vCPUs of one VM, vCPU 1 on its private chain, each read the monitor data page's
-//! first word at one address and see their own; each `TTBR0_EL1` has CnP 0; a page the guest maps after vCPU 1's chain is
-//! made reads the same on both; and a split asked in the process area's first gigabyte, whose tables the chain copies,
-//! is refused by name.
+//! first word at one address and see their own, and from Sprint 387 the transport page's result word as well; each
+//! `TTBR0_EL1` has CnP 0; a page the guest maps after vCPU 1's chain is made reads the same on both; and a split asked in
+//! the process area's first gigabyte, whose tables the chain copies, is refused by name.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use std::collections::BTreeSet;
@@ -12,7 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use a64_encoder as a64;
-use guest_runtime::layout::{IPA_BASE, MONITOR_DATA, MONITOR_VA, PAGE, PROCESS_VA, RUNTIME_IMAGE_VA, runtime_defines};
+use guest_runtime::layout::{
+    IPA_BASE, MONITOR_DATA, MONITOR_VA, PAGE, PROCESS_VA, RUNTIME_IMAGE_VA, TRANSPORT_OFF, runtime_defines,
+};
 use hypervisor::{Exit, Reg, Vcpu, Vm, memory, sys_reg};
 use pe_loader::load;
 use w2m_vm::guest::{Guest, vm_compiler_symbols};
@@ -100,17 +102,38 @@ fn each_vcpu_reads_its_own_monitor_data_at_one_address() {
     let vm = Vm::new(40).unwrap();
     vm.map(&g.memory, IPA_BASE, memory::READ | memory::WRITE | memory::EXEC)
         .unwrap();
+    // each vCPU's transport page (Sprint 387), its result word: the layout's for vCPU 0, vCPU 1's in its slot
+    let result = PROCESS_VA + TRANSPORT_OFF + 56;
+    g.memory_view().write_u64(VcpuPages::FIRST.transport + 56, 0xC0C0);
+    g.memory_view().write_u64(pages.transport + 56, 0xD1D1);
     let ttbr0 = g.ttbr;
     let monitor = MONITOR_VA + MONITOR_DATA;
     let (on0, on1) = std::thread::scope(|s| {
-        let a = s.spawn(|| (load_on_a_vcpu(&vm, ttbr0, monitor), load_on_a_vcpu(&vm, ttbr0, late)));
-        let b = s.spawn(|| (load_on_a_vcpu(&vm, ttbr1, monitor), load_on_a_vcpu(&vm, ttbr1, late)));
+        let a = s.spawn(|| {
+            (
+                load_on_a_vcpu(&vm, ttbr0, monitor),
+                load_on_a_vcpu(&vm, ttbr0, late),
+                load_on_a_vcpu(&vm, ttbr0, result),
+            )
+        });
+        let b = s.spawn(|| {
+            (
+                load_on_a_vcpu(&vm, ttbr1, monitor),
+                load_on_a_vcpu(&vm, ttbr1, late),
+                load_on_a_vcpu(&vm, ttbr1, result),
+            )
+        });
         (a.join().unwrap(), b.join().unwrap())
     });
     assert_eq!(
         (on0.0.0, on1.0.0),
         (0xA0A0, 0xB1B1),
         "each vCPU's monitor data at one address"
+    );
+    assert_eq!(
+        (on0.2.0, on1.2.0),
+        (0xC0C0, 0xD1D1),
+        "each vCPU's transport page at one address"
     );
     assert_eq!(
         (on0.1.0, on1.1.0),
@@ -121,9 +144,9 @@ fn each_vcpu_reads_its_own_monitor_data_at_one_address() {
 }
 
 /// Sprint 328 (Deferred, Sprint 327, partial; reviewer-3's Low 1 at 327): the host resolves a guest address as the
-/// served vCPU sees it. An address in a vCPU's monitor data page, state block or runtime stack resolves with vCPU 1's
-/// pages into vCPU 1's slot, where `private_chain` laid them, and with vCPU 0's where the layout's maps put it; an
-/// address outside them resolves alike for both.
+/// served vCPU sees it. An address in a vCPU's monitor data page, state block, runtime stack or (Sprint 387) transport
+/// page resolves with vCPU 1's pages into vCPU 1's slot, where `private_chain` laid them, and with vCPU 0's where the
+/// layout's maps put it; an address outside them resolves alike for both.
 #[test]
 fn a_guest_address_resolves_to_the_served_vcpus_own_page() {
     use guest_runtime::layout::{RUNTIME_STACK, RUNTIME_STACK_SIZE, STATE_OFF, VCPU_AREA, VCPU_STRIDE};
@@ -155,6 +178,13 @@ fn a_guest_address_resolves_to_the_served_vcpus_own_page() {
             RUNTIME_STACK + last,
             slot + 2 * PAGE + last,
             "the stack's last word",
+        ),
+        // Sprint 387: the slot's 19th page, after the 16 stack pages
+        (
+            PROCESS_VA + TRANSPORT_OFF + 48,
+            VcpuPages::FIRST.transport + 48,
+            slot + 18 * PAGE + 48,
+            "the transport page's second answer",
         ),
     ] {
         assert_eq!(

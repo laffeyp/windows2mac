@@ -2250,6 +2250,81 @@ fn the_apc_guest_delivers_every_apc_fifo_each_wait_192_on_one_vcpu_and_two() {
     );
 }
 
+/// What `tests/data/timed_waits/own_answers` prints when every VirtualQuery answer is its asker's (Sprint 387).
+const OWN_ANSWERS_OUTPUT: &str = "main: wrong 0 of 100000\nworker: wrong 0 of 100000\n";
+
+/// The own-answers guest's instruction limit (Sprint 387): ten times its runs' count, 6,601,029 on one vCPU and two.
+const OWN_ANSWERS_LIMIT: u64 = 66_000_000;
+
+/// Sprint 387, judge 2 of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` with VirtualQuery (card 1):
+/// a host request made from two vCPUs at once gets its own answer, each vCPU's on its own transport page.
+/// `tests/data/timed_waits/own_answers` has its main thread and a worker each make 100,000 VirtualQuery calls on a region
+/// of their own (64 KB and 192 KB), each at a page that moves with the call, and print the count of answers not their
+/// own question's. One run on one vCPU and 20 on two, each held to ExitProcess and `OWN_ANSWERS_OUTPUT` inside
+/// `OWN_ANSWERS_LIMIT` instructions and 60 s, the two-vCPU runs to both vCPUs having run, and every run to its 200,000
+/// VirtualQuery requests counted under the runtime word (`Outcome::requests_under_word`, judge 3: the word is still held
+/// across every `hvc #8`); the failed runs are counted before the assertion, so a plant's result says in how many of 21
+/// it failed.
+#[test]
+fn each_vcpus_requests_get_their_own_answers_on_one_vcpu_and_two() {
+    let _one = ONE_VM.lock().unwrap_or_else(|e| e.into_inner());
+    let root = root();
+    let data = fs::read(root.join("tests/data/timed_waits/own_answers.exe")).unwrap();
+    let loaded = load(&data, None, "probe.exe").unwrap();
+    let mut counts = Vec::new();
+    let mut failed = Vec::new();
+    for (run, vcpus) in std::iter::once((0, 1)).chain((1..=20).map(|run| (run, 2))) {
+        let mut start = Start::console("probe.exe");
+        start.vcpus = vcpus;
+        let mut guest = guest_with(&root, &loaded, &start);
+        let vm = Vm::new(40).unwrap();
+        vm.map(&guest.memory, IPA_BASE, memory::READ | memory::WRITE | memory::EXEC)
+            .unwrap();
+        let out = run_compiling(
+            &mut guest,
+            &loaded,
+            &vm,
+            Some(Duration::from_secs(60)),
+            OWN_ANSWERS_LIMIT,
+            &mut HostCompiler::default(),
+        )
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&guest.served.stdout).into_owned();
+        let queries = out.requests_under_word.get(&22).copied().unwrap_or(0);
+        println!(
+            "own_answers on {vcpus} vCPU(s), run {run}: stop {:?}, {} instructions, runs by vCPU {:?}, VirtualQuery \
+             requests {queries}, output {stdout:?}",
+            out.stop, out.executed, out.runs_by_vcpu
+        );
+        let ran_both = vcpus == 1 || (out.runs_by_vcpu.len() == 2 && out.runs_by_vcpu[1] > 0);
+        if out.stop != (Stop::ExitProcess { code: 0 })
+            || stdout != OWN_ANSWERS_OUTPUT
+            || out.executed >= OWN_ANSWERS_LIMIT
+            || queries != 200_000
+            || !ran_both
+        {
+            failed.push(format!(
+                "{vcpus} vCPU(s) run {run}: stop {:?}, output {stdout:?}, {} instructions (limit \
+                 {OWN_ANSWERS_LIMIT}), VirtualQuery requests {queries}, runs by vCPU {:?}",
+                out.stop, out.executed, out.runs_by_vcpu
+            ));
+        }
+        if vcpus == 2 {
+            counts.push(out.executed);
+        }
+    }
+    println!(
+        "own_answers' 20 runs on two vCPUs: {} to {} instructions, limit {OWN_ANSWERS_LIMIT}",
+        counts.iter().min().unwrap(),
+        counts.iter().max().unwrap()
+    );
+    assert!(
+        failed.is_empty(),
+        "own_answers: {} of 21 runs failed (one on one vCPU, 20 on two): {failed:#?}",
+        failed.len()
+    );
+}
+
 /// The floor on each monotonic_clock thread's readings taken after the other's last reading moved, on two vCPUs (Sprint
 /// 360): a run below it read beside the other too little to judge the clock across vCPUs.
 const CLOCK_OVERLAP_FLOOR: u64 = 1_000;

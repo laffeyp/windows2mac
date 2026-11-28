@@ -86,15 +86,21 @@ pub const CODE_SYNC_STUB_END: u64 = 0x02100;
 pub const NATIVE_OPERANDS: u64 = 0x300;
 
 /// The memory offsets of one vCPU's own pages (`docs/design-each-vcpus-own-pages-2026-10-31.md`; Sprint 313): its
-/// monitor data page, its state block and its runtime stack, which every vCPU reaches at the same guest addresses. The
-/// host reads a vCPU's own words through these, by offset (Sprint 313) or by guest address (`private`, Sprint 328);
-/// vCPU 0's are the layout's, and `Guest::private_chain` puts each later vCPU's in its slot.
+/// monitor data page, its state block, its runtime stack and, from Sprint 387, its host-request transport page, which
+/// every vCPU reaches at the same guest addresses. The host reads a vCPU's own words through these, by offset (Sprint
+/// 313) or by guest address (`private`, Sprint 328); vCPU 0's are the layout's, and `Guest::private_chain` puts each
+/// later vCPU's in its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VcpuPages {
     pub monitor: u64,
     pub state: u64,
     /// the runtime stack's first page, `RUNTIME_STACK_SIZE` bytes (Sprint 328)
     pub stack: u64,
+    /// the transport page, `struct w2m_transport` (`runtime.h` 78-82) at its start: the op, the arguments from +8, the
+    /// second answer at +48 and the result at +56, which this vCPU's `w2m_host` writes and reads at `W2M_TRANSPORT_VA`
+    /// and the host reads and answers here (Sprint 387; card 1 of
+    /// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`). Until then one page served every vCPU.
+    pub transport: u64,
 }
 
 impl VcpuPages {
@@ -102,19 +108,21 @@ impl VcpuPages {
         monitor: guest_runtime::layout::MONITOR_DATA,
         state: guest_runtime::layout::MONITOR_SIZE + guest_runtime::layout::STATE_OFF,
         stack: guest_runtime::layout::RUNTIME_STACK,
+        transport: guest_runtime::layout::MONITOR_SIZE + guest_runtime::layout::TRANSPORT_OFF,
     };
 
     /// The memory offset of guest address `va` when it lies in one of this vCPU's own pages: its monitor data page,
-    /// its state block (one page each) or its runtime stack (Sprint 328: the C runtime hands the host pointers into its
-    /// frames there, and `statsize`'s stat landed in vCPU 0's stack); None for any other address, which every vCPU
-    /// reaches alike.
+    /// its state block, its transport page (one page each) or its runtime stack (Sprint 328: the C runtime hands the
+    /// host pointers into its frames there, and `statsize`'s stat landed in vCPU 0's stack); None for any other address,
+    /// which every vCPU reaches alike.
     pub fn private(&self, va: u64) -> Option<u64> {
         use guest_runtime::layout::{
-            MONITOR_DATA, MONITOR_VA, PAGE, PROCESS_VA, RUNTIME_STACK, RUNTIME_STACK_SIZE, STATE_OFF,
+            MONITOR_DATA, MONITOR_VA, PAGE, PROCESS_VA, RUNTIME_STACK, RUNTIME_STACK_SIZE, STATE_OFF, TRANSPORT_OFF,
         };
         let within = |start: u64, size: u64, at: u64| (start..start + size).contains(&va).then(|| at + (va - start));
         within(MONITOR_VA + MONITOR_DATA, PAGE, self.monitor)
             .or_else(|| within(PROCESS_VA + STATE_OFF, PAGE, self.state))
+            .or_else(|| within(PROCESS_VA + TRANSPORT_OFF, PAGE, self.transport))
             .or_else(|| within(MONITOR_VA + RUNTIME_STACK, RUNTIME_STACK_SIZE, self.stack))
     }
 }

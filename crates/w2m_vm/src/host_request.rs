@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use guest_runtime::layout::{MONITOR_SIZE, TRANSPORT_OFF};
+use guest_runtime::layout::MONITOR_SIZE;
 use hypervisor::{HvError, Vcpu};
 
 use crate::concurrent_memory::ConcurrentGuestMemory;
@@ -70,8 +70,11 @@ pub enum Served {
     Exit(u32),
     /// answered, a SuspendThread of a thread another vCPU runs (Sprint 330, the kick): that vCPU, its `owner`, is to be
     /// stopped and the thread's run entry, at `entry`, waited on until it is put down, before the guest goes on; the
-    /// `answer`, written again into the transport page after the wait, which another vCPU's request may have overwritten
-    /// while the word was let go (reviewer-3's Low 1 at 330: `w2m_host` reads `t->result` after its `hvc #8`)
+    /// `answer`, written again into the transport page after the wait, which another vCPU's request could overwrite
+    /// while the word was let go when one page served every vCPU (reviewer-3's Low 1 at 330: `w2m_host` reads
+    /// `t->result` after its `hvc #8`); from Sprint 387 the page is the requesting vCPU's own, which no other vCPU
+    /// writes, so the rewrite writes the word the serve left there, and card 12 of
+    /// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md` removes it with the kick's release and retake
     Kick { owner: u32, entry: u64, answer: u64 },
 }
 
@@ -133,9 +136,14 @@ impl From<GuestError> for HostError {
     }
 }
 
-/// runtime.h `w2m_transport`: the op at +0, six arguments from +8 (the second answer in the sixth, +48), the result
-/// at +56.
-const TRANSPORT: usize = (MONITOR_SIZE + TRANSPORT_OFF) as usize;
+/// runtime.h `w2m_transport` on the requesting vCPU's own transport page, `served.vcpu`'s, which the run loop's
+/// `serve` sets to the vCPU whose `hvc #8` is served (Sprint 387; card 1 of
+/// `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): the op at +0, six arguments from +8 (the second
+/// answer in the sixth, +48), the result at +56. vCPU 0's is the layout's, `MONITOR_SIZE + TRANSPORT_OFF`; until
+/// Sprint 387 that one page served every vCPU.
+fn transport(guest: &Guest) -> usize {
+    guest.served.vcpu.transport as usize
+}
 
 /// `wake_all` (vm_backend 3700-3706): every blocked thread of this process checks its wait again.
 pub fn wake_blocked(guest: &mut Guest) {
@@ -174,7 +182,7 @@ fn child_request(guest: &mut Guest, a: [u64; 4]) -> Result<Option<u64>, HostErro
         wake_blocked(guest);
     }
     let mem = crate::guest::memory_view(&guest.memory);
-    mem.write((TRANSPORT + 48) as u64, &second.to_le_bytes());
+    mem.write((transport(guest) + 48) as u64, &second.to_le_bytes());
     // a pipe's bytes, which the supervisor wrote into this process's memory: the exit ledger's written ranges, as the
     // frozen host's child writes them through its own `_GuestView` (kernel.py 254, the one kernel write; Sprint 206)
     if a[0] == crate::kernel::PIPE_READ
@@ -317,7 +325,7 @@ fn kernel_request(guest: &mut Guest, a: [u64; 4]) -> Result<u64, HostError> {
         wake_blocked(guest);
     }
     let mem = crate::guest::memory_view(&guest.memory);
-    mem.write((TRANSPORT + 48) as u64, &answer.second.to_le_bytes());
+    mem.write((transport(guest) + 48) as u64, &answer.second.to_le_bytes());
     Ok(answer.result)
 }
 
@@ -456,13 +464,13 @@ pub fn unimplemented(guest: &mut Guest, a0: u64, a1: u64) -> HostError {
 /// thread's).
 pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -> Result<Served, HostError> {
     let (op, a0, a1, a2, a3) = {
-        let mem = crate::guest::memory_view(&guest.memory);
+        let (mem, t) = (crate::guest::memory_view(&guest.memory), transport(guest));
         (
-            read_u64(mem, TRANSPORT),
-            read_u64(mem, TRANSPORT + 8),
-            read_u64(mem, TRANSPORT + 16),
-            read_u64(mem, TRANSPORT + 24),
-            read_u64(mem, TRANSPORT + 32),
+            read_u64(mem, t),
+            read_u64(mem, t + 8),
+            read_u64(mem, t + 16),
+            read_u64(mem, t + 24),
+            read_u64(mem, t + 32),
         )
     };
     let result = match op {
@@ -488,7 +496,7 @@ pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -
             let r = containing(guest, a0);
             let init = std::mem::take(&mut guest.served.pending_init);
             let mem = crate::guest::memory_view(&guest.memory);
-            mem.write((TRANSPORT + 48) as u64, &init.to_le_bytes());
+            mem.write((transport(guest) + 48) as u64, &init.to_le_bytes());
             r
         }
         // `_module_request` (vm_backend 3889-3904; Sprint 189): the name or the path through guest memory, the answer
@@ -541,7 +549,7 @@ pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -
             // a DLL just loaded: its DllMain stub (vm_backend 3873-3874; Sprint 205)
             let init = std::mem::take(&mut guest.served.pending_init);
             let mem = crate::guest::memory_view(&guest.memory);
-            mem.write((TRANSPORT + 48) as u64, &init.to_le_bytes());
+            mem.write((transport(guest) + 48) as u64, &init.to_le_bytes());
             r
         }
         // `_virtual_request` (vm_backend 4028-4047) and its dispatch (3865-3869; Sprint 190): the arena's answer, the
@@ -584,7 +592,7 @@ pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -
                 }
             };
             let mem = crate::guest::memory_view(&guest.memory);
-            mem.write((TRANSPORT + 48) as u64, &second.to_le_bytes());
+            mem.write((transport(guest) + 48) as u64, &second.to_le_bytes());
             result
         }
         // `kernel.py`'s objects for this process (vm_backend 3819-3831; Sprint 193): the answer and its second word, and
@@ -615,7 +623,7 @@ pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -
             guest.served.files = Some(files);
             let (result, second) = served?;
             let mem = crate::guest::memory_view(&guest.memory);
-            mem.write((TRANSPORT + 48) as u64, &second.to_le_bytes());
+            mem.write((transport(guest) + 48) as u64, &second.to_le_bytes());
             result
         }
         // vm_backend 3840-3842 (Sprint 203): a0 bytes at a1, on the instruction clock from the process's generator
@@ -652,7 +660,7 @@ pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -
         HOST_MAP_VIEW => {
             let (second, base) = map_view(guest, a0, a1, a2)?;
             let mem = crate::guest::memory_view(&guest.memory);
-            mem.write((TRANSPORT + 48) as u64, &second.to_le_bytes());
+            mem.write((transport(guest) + 48) as u64, &second.to_le_bytes());
             base
         }
         HOST_EXCEPTION if a0 == EXCEPTION_STUBS => guest.guest_stubs()?,
@@ -735,7 +743,7 @@ pub fn serve(guest: &mut Guest, vcpu: &Vcpu, counts: &crate::run::FlushCounts) -
         }
     };
     let mem = crate::guest::memory_view(&guest.memory);
-    mem.write((TRANSPORT + 56) as u64, &result.to_le_bytes());
+    mem.write((transport(guest) + 56) as u64, &result.to_le_bytes());
     // SuspendThread of a thread another vCPU runs, which has not ended: the run loop kicks that vCPU (Sprint 330)
     if op == HOST_THREAD
         && a0 == THREAD_SUSPEND
@@ -789,7 +797,7 @@ mod tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn a_kernel_request_takes_kernel_only_under_the_runtime_word() {
-        use super::{TRANSPORT, kernel_request};
+        use super::{kernel_request, transport};
         use crate::kernel::{OBJECT_IDS, PIPE_CREATE};
         use crate::monitor_code::{RUNTIME_LOCK, host_release_runtime_word};
         use guest_runtime::layout::{LOCK_OWNER, RUN_TABLE};
@@ -805,7 +813,7 @@ mod tests {
         let read = kernel_request(&mut g, [PIPE_CREATE, 0, 0, 0]).expect("PIPE_CREATE under the guest's word");
         assert_eq!(read, OBJECT_IDS + 1, "the read end");
         assert_eq!(
-            g.memory_view().read_u64((TRANSPORT + 48) as u64),
+            g.memory_view().read_u64((transport(&g) + 48) as u64),
             OBJECT_IDS + 2,
             "the write end, the second word"
         );

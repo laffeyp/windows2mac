@@ -304,7 +304,7 @@ static u64 create_event(u64 api, u64 attributes, u64 manual, u64 initial, u64 na
     while (((const unsigned short *)name)[chars]) chars++;
     u64 existed = 0, id;
     {
-        W2M_HELD(runtime_word);                     /* the transport page is every vCPU's; no other lock held */
+        W2M_HELD(runtime_word);                     /* host requests are served under it; no other lock held */
         id = w2m_host(W2M_HOST_KERNEL, W2M_KERNEL_EVENT_OPEN, name, chars, (manual ? 1 : 0) | (initial ? 2 : 0), &existed);
     }
     if (existed == W2M_NAME_OTHER_KIND) {          /* a named mutex's or semaphore's (Sprint 369): CreateEventW's page */
@@ -436,7 +436,7 @@ u64 k32_OpenSemaphoreW(u64 access, u64 inherit, u64 name) {
 static u64 open_event(u64 api, u64 access, const unsigned short *name) {
     u64 chars = name_chars(api, name), second = 0, id;
     {
-        W2M_HELD(runtime_word);                     /* the transport page is every vCPU's; no other lock held */
+        W2M_HELD(runtime_word);                     /* host requests are served under it; no other lock held */
         id = w2m_host(W2M_HOST_KERNEL, W2M_KERNEL_NAMED_OPEN, (u64)name, chars, W2M_NAMED_EVENT, &second);
     }
     if (second != W2M_NAME_EXISTED) {

@@ -15,8 +15,8 @@ use cpu_cases::{
     STACK_VA, WINDOW, X87State,
 };
 use guest_runtime::layout::{
-    DISPATCH_ENTRIES, DISPATCH_TABLE, MONITOR_DATA, MONITOR_SIZE, MONITOR_VA, RECON_COUNT, RECON_TABLE, RUN_TABLE,
-    TRANSPORT_OFF, VECTOR_SLOTS, VM_COMPILER,
+    DISPATCH_ENTRIES, DISPATCH_TABLE, MONITOR_DATA, MONITOR_VA, RECON_COUNT, RECON_TABLE, RUN_TABLE, VECTOR_SLOTS,
+    VM_COMPILER,
 };
 use hypervisor::{Exit, HvError, Reg, Vcpu};
 use pe_loader::{Loaded, Memory};
@@ -609,7 +609,8 @@ pub fn run_cases(
             if e.hvc_immediate() != Some(8) {
                 break Ok(e);
             }
-            let op = read_u64(crate::guest::memory_view(&guest.memory), MONITOR_SIZE + TRANSPORT_OFF);
+            // the request on the served vCPU's transport page, vCPU 0's in the one-vCPU case runner (Sprint 387)
+            let op = read_u64(crate::guest::memory_view(&guest.memory), guest.served.vcpu.transport);
             *tally.host_requests.entry(op).or_default() += 1;
             match host_request::serve(guest, vcpu, &crate::run::FlushCounts::default()) {
                 Ok(Served::Answered) => {}

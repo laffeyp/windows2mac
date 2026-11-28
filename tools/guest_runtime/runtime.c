@@ -22,7 +22,9 @@ static u64 host_call(u64 op, u64 a0, u64 a1) {
     return w2m_host(op, a0, a1, 0, 0, 0);
 }
 
-/* A host request on the transport page (hvc #8); `second`, when given, receives arg[5]. */
+/* A host request on this vCPU's own transport page (hvc #8; Sprint 387: W2M_TRANSPORT_VA maps to a page of the vCPU's
+ * slot on every vCPU but the first, whose page is the layout's), where the host reads it and writes its answer;
+ * `second`, when given, receives arg[5]. */
 u64 w2m_host(u64 op, u64 a0, u64 a1, u64 a2, u64 a3, u64 *second) {
     volatile struct w2m_transport *t = (volatile struct w2m_transport *)W2M_TRANSPORT_VA;
     t->op = op;
@@ -57,9 +59,12 @@ void bzero(void *dst, unsigned long n) { memset(dst, 0, n); }
 #define W2M_RUNTIME_LOCK_OFF 0x80
 
 /* The runtime word held by this vCPU (Sprint 342): a service of lock class none reaches w2m_unimplemented without it
- * (QueryPerformanceCounter's null `out`, TlsSetValue's slot never made), and the transport page is every vCPU's, so the
- * request waits for the word as a bridge's take does, by compare-and-swap of 0 for this vCPU's owner word (lock_runtime:
- * CASA, acquire); a caller that holds it already keeps it. The run ends at the request, which lets the word go. */
+ * (QueryPerformanceCounter's null `out`, TlsSetValue's slot never made). The transport page at W2M_TRANSPORT_VA is this
+ * vCPU's own from Sprint 387 (each vCPU's tables map that address to a page of its slot, card 1 of
+ * docs/design-host-requests-off-the-runtime-word-2026-11-26.md), but the host serves every request under the word
+ * (`GuestLock::serve`, crates/w2m_vm/src/run.rs, refuses a served exit with it free, until card 2), so the request
+ * waits for the word as a bridge's take does, by compare-and-swap of 0 for this vCPU's owner word (lock_runtime: CASA,
+ * acquire); a caller that holds it already keeps it. The run ends at the request, which lets the word go. */
 static void claim_runtime_word(void) {
     u32 *word = (u32 *)(W2M_RUN_TABLE_VA + W2M_RUNTIME_LOCK_OFF);
     u32 own = (u32)*(const volatile u64 *)(W2M_MONITOR_DATA_VA + W2M_LOCK_OWNER_OFF);

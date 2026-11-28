@@ -144,7 +144,8 @@ pub const SYNC_LOCK: [&str; 11] = [
 ];
 
 /// The clock mode in which QueryPerformanceCounter reads `CNTVCT_EL0` alone (`process.c` 42-47): mode 1 asks the host
-/// through the shared transport page (`w2m_host`, `runtime.c` 26-35), and mode 2 reads the shared warp word.
+/// through the transport page (`w2m_host`, `runtime.c` 26-37; each vCPU's own from Sprint 387, the host still serving
+/// every request under the runtime word), and mode 2 reads the shared warp word.
 pub const GUEST_COUNTER: u64 = 0;
 
 /// The clock mode in which the counter is a host request (`process.c` `counter_now`, `W2M_HOST_CLOCK`), which a wait of
