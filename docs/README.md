@@ -48,7 +48,8 @@ current document for its subject), `complete` (a point-in-time record that does 
 | `review-2026-10-16-full.md` | the full review that made the plan the roadmap (received from the user) | complete |
 | `review-2026-10-17-360.md` | review: a 360 of the project | complete |
 | `review-2026-10-17-sdd-hardening.md` | review: hardening the SDD discipline | complete |
-| `method-porting-by-observation-2026-12-03.md` | the method: its general form, the two loops, twelve rules, the knowable surface, what a recording holds, the relations, the five levels, the measure of progress, the loop, every original idea and where it lives, and its application to this game in order | live |
+| `method-porting-by-observation-2026-12-03.md` | the method: its general form, three objects grown together, thirteen rules, the knowable surface, what a recording holds, the relations, the five levels and four verdicts, seven dimensions of progress, the loop, every original idea and where it lives, and its application to this game in order | live |
+| `review-2026-12-03-method-porting-by-observation.md` | review of the method, kept as received, with its verification against the code and the sources and where each point was applied | complete |
 | `response-to-review-method-and-theory-2026-12-03.md` | response to the review: what the recordings, the judges, the speed figures and the graphics path show against the whole project, and what must be done | complete |
 | `method-and-theory-interrogated-2026-12-03.md` | analysis: each claim of the method and the theory tested against what the project built and measured, with a verdict | complete |
 | `review-2026-12-03-method-and-theory-r2.md` | review: the method, the theory, the speed arithmetic and the four risks to play (round 2) | complete (verified and applied at Sprint 389's card; two corrections in `BLACKBOARD.md` `## Surfaced for review`, 2026-12-04) |
