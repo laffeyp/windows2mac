@@ -1,4 +1,4 @@
-# The method: porting a Windows program to the Mac by observation
+# How w2m ports a Windows program to the Mac
 
 Date: 2026-12-03. Status: live.
 
@@ -11,7 +11,7 @@ analyses of 2026-12-03 (`docs/method-and-theory-interrogated-2026-12-03.md`,
 states the method without naming Windows, the Mac or any program. Sections 2 to 10 state it for Windows programs on the
 Mac. Section 11 traces each founding idea to its place here. Section 12 applies the method to Hail to the Rainbow.
 
-## 1. The method in general form
+## 1. Correctness, evidence and growth
 
 A reference system $M$ exists and can be run, and a program $G$, the subject, runs on it. The task is to build a new
 system $M'$ on which $G$ behaves as it may on $M$. $M$ is too large to copy and too thinly documented to rebuild from
@@ -72,7 +72,7 @@ Sprint 068 and got no further in the 320 sprints that followed. Translation did 
 passing checks against evidence that never grew, nothing required it to take the subject further, and the reports did
 not say how little the checks covered.
 
-## 2. Three objects, grown together
+## 2. Contract, runtime and judge
 
 Three things are unfinished, and each must grow with the others. The contract states what the subject may observe,
 with its evidence, the reference profiles it applies to, and its open questions (v0.2 §2, §11.1-11.2). The runtime is
@@ -118,7 +118,7 @@ The judge of section 7, which interprets the contract over the state of two runs
 | plant | a fault put into w2m or into a judge's input on purpose, to show the judge catches it |
 | snapshot | the state of a w2m run at one point, with everything its later behaviour depends on (rule 10) |
 
-## 4. The rules
+## 4. Rules
 
 1. What a document, a header, a specification or the subject's own files state is entered before any run looks for
    it, each item with its status (section 5). Entering a surface does not mean implementing it. The subject decides
@@ -161,7 +161,7 @@ The judge of section 7, which interprets the contract over the state of two runs
     does not move within a declared number of units, the work stops and its direction is reviewed. Passing the same
     checks again is regression testing, not progress.
 
-## 5. What can be known before a run
+## 5. Static inventory
 
 Static reading of the subject's files misses things. An x64 leaf function needs no entry in the function table
 (Microsoft, x64 exception handling), so decoding outward from the table can miss it. `GetProcAddress` takes ordinals
@@ -182,7 +182,7 @@ carries its status.
 The edge is left with what no file states: undocumented behaviour, the order in which the subject makes its calls, the
 arguments it passes, its timing and its scheduling.
 
-## 6. What a recording holds
+## 6. Windows recordings
 
 Full instrumentation slows a run and changes its schedule, so there are two kinds of recording. A semantic recording
 holds everything listed below; it is the evidence for the contract and the application judge, and its timing is not
@@ -222,7 +222,7 @@ appear in a hundred runs, so a rule like "record until no new value appears" eit
 set states how many recordings it holds, which values are normalised before comparison (clocks by their contract, ids
 by their lifetimes), and which behaviours it aims to cover. What it does not cover is listed.
 
-## 7. The relations
+## 7. Comparison relations
 
 v0.2 §3 names six relations. The judge needs each one made exact.
 
@@ -243,7 +243,7 @@ it, w2m could combine outcomes no single Windows run could produce. A recorded s
 allowed ones (v0.2 §3). Normalising traces may not erase a timeout, reorder a callback or drop a clock comparison to
 make two traces agree (v0.2 §3.1).
 
-## 8. Verdicts and levels
+## 8. Verdicts and test levels
 
 A judge gives one of four verdicts for each thing it checks.
 
@@ -269,7 +269,7 @@ There is a judge for each of v0.2 §12's five levels.
 
 Each judge writes its verdicts and coverage counts into the run's record, and each has its planted faults (rule 6).
 
-## 9. The measure of progress
+## 9. Measures of progress
 
 A runtime can execute nearly all of a subject's start-up code and none of its play, so no single number measures
 progress. Every judged run reports seven figures, per session.
@@ -286,7 +286,7 @@ progress. Every judged run reports seven figures, per session.
 
 A unit of work moves one of these (rule 13). Work that moves none is not progress.
 
-## 10. The loop
+## 10. The work loop
 
 This is the paper's loop (§5.2) with the rules applied.
 
@@ -317,7 +317,7 @@ the busiest services are promoted (paper §4.6), and the figure is measured agai
 effects known, and the method adds it only once those are shown. When several stops are open, the next one is chosen
 by the dimension the unit of work names (rule 13).
 
-## 11. The founding ideas, and where each lives
+## 11. Where each part comes from
 
 | Idea | Source | Where it lives here | What w2m has built |
 |---|---|---|---|
@@ -352,7 +352,7 @@ by the dimension the unit of work names (rule 13).
 | the judge built as one of three objects | review §12 | section 2 | none |
 | every unit of work names its dimension and closes on it | the roadmap's figure per step; review §10 | rule 13 | a figure named for each roadmap step, never enforced |
 
-## 12. Applying the method to Hail to the Rainbow
+## 12. Plan for Hail to the Rainbow
 
 The pieces are listed in the order their dependencies set. The recorder and the judge grow with the play edge, one
 stretch at a time, so neither becomes a program of work of its own. Snapshots speed the loop and do not hold it up.
