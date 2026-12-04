@@ -567,8 +567,9 @@ numerical tolerance. The increment closes when the first frame is verified.
 
 Increment 5 extends into sustained play. The developer records longer play sessions, toward the fifteen minutes of the
 research paper's scenario (§6), and the loop extends the verified frontier through them. Speed is measured in frames
-per second against the laptop's 112. The product judge checks acquiring, installing, launching, closing and relaunching
-the game with one command.
+per second against the laptop's 112. The product judge follows with milestone D, step 7 of the roadmap
+(`docs/rust-port-plan-2026-12-04.md`): it checks acquiring, installing, launching, closing and relaunching the game with
+one command.
 
 After increment 4, a second Unity 2019.4 game runs unchanged through the same loop. It tests whether the runtime
 transfers to another game; it does not by itself show that every step of the method has been exercised. The developer

@@ -11,7 +11,8 @@ current document for its subject), `complete` (a point-in-time record that does 
 | File | What it is | Status |
 |---|---|---|
 | `README.md` | this index | live |
-| `rust-port-plan-2026-10-24.md` | the roadmap to milestone B; the project's order of work | live (replaced `superseded/rust-port-plan-2026-10-21.md`) |
+| `rust-port-plan-2026-12-04.md` | the roadmap: the five increments of the method to a verified frame and play, then the product and the Steam session; the project's order of work | live (replaced `rust-port-plan-2026-10-24.md`) |
+| `rust-port-plan-2026-10-24.md` | the roadmap from 2026-10-24 to 2026-12-03, kept at its path because the Decision of 2026-10-24 marked Architecture names it | history from 2026-12-04 (replaced by `rust-port-plan-2026-12-04.md`) |
 | `reorganize-files-and-folders-2026-12-02.md` | plan: apply the reorganizing-files guide to this repository | live |
 | `design-rust-host-2026-10-24.md` | design: who owns each piece of host state and which lock guards it | live (replaced `superseded/design-rust-host-2026-10-23.md`) |
 | `design-several-vcpus-2026-10-17.md` | design: several vCPUs, the first cut | complete (in `design_check`'s HISTORY) |

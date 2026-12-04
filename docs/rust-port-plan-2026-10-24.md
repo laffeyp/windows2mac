@@ -1,5 +1,7 @@
 # w2m in Rust: the port plan, to a frame
 
+**History from 2026-12-04.** The order of work is `docs/rust-port-plan-2026-12-04.md`, a copy of this plan edited to follow the five increments of `docs/method-porting-by-observation-2026-12-03.md` §12.
+
 **Date:** 2026-10-24. **Status:** the order of work (Sprint 129). It replaces `docs/rust-port-plan-2026-10-21.md`,
 which is history from today, by the user's decision of 2026-10-24: the full re-review of that day is the direction
 (BLACKBOARD Decision 2026-10-24 user). The decisions it keeps stand: all of w2m in Rust and Rust only (2026-10-21);

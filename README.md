@@ -7,7 +7,7 @@ w2m will one day (hopefully) run unmodified Windows x86-64 programs on an Apple 
 experimental and far from finished, and nothing here is a product. The target is `w2m steam run <appid>`: a Windows
 game obtained from Steam, prepared and launched from the Mac command line, with no Windows installation and no change
 to the game's files. The direction is `windows_to_macos_research_direction_v0_2.md`; the plan is
-`docs/rust-port-plan-2026-10-24.md`; the runbook — how to build, run, test and close a sprint — is
+`docs/rust-port-plan-2026-12-04.md`; the runbook — how to build, run, test and close a sprint — is
 `RUNBOOK-2026-12-03-w2m-r2.md`.
 
 ## The idea
