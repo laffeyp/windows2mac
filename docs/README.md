@@ -68,6 +68,7 @@ successor is named in each head and in `BLACKBOARD.md`'s `## Decisions`.
 | `superseded/plan-2026-10-09.md` | the `rust-port-plan` series |
 | `superseded/solution-2026-10-16.md` | `plan-2026-10-09.md`, then the `rust-port-plan` series |
 | `superseded/milestone-playable-slice-2026-10-13.md` | `plan-2026-10-09.md` |
+| `superseded/RUNBOOK-2026-12-03-w2m-r1.md` | `RUNBOOK-2026-12-03-w2m-r2.md` at the repository root (Sprint 388's card) |
 
 ## Moves made 2026-12-03 (applying the reorganizing guide)
 

@@ -1505,7 +1505,7 @@ fn named_design_change(commit: &str, path: &str) -> bool {
 /// other commit does (reviewer-4's thirty-eighth review's follow-up, Low 1: the amendment branch had never read this
 /// list). Sprint 376's two amendments stand here as history; from Sprint 377 `LAPTOP_PATHS` admits such a commit by
 /// rule, its card naming a `windows_machine` job.
-const BETWEEN_SPRINTS: [(&str, &str); 5] = [
+const BETWEEN_SPRINTS: [(&str, &str); 7] = [
     (
         "c2fe0bbc8",
         "reviewer-3's review at 246, its dispositions, committed after 246's close and before card 247 (Sprint 247)",
@@ -1529,6 +1529,16 @@ const BETWEEN_SPRINTS: [(&str, &str); 5] = [
         "3b17c1b78",
         "Sprint 379's close, its work and its close in one commit as from Sprint 334, under the subject \
          \"Sprint 379 closed-partial:\" where \"Sprint 379: \" was due; pushed, so named here (Sprint 380's card)",
+    ),
+    (
+        "6ccc41fd2",
+        "the reorganizing-files guide applied to docs/ (five dead rounds into docs/superseded/, docs/README.md and \
+         sprints/README.md), committed after Sprint 387's close and before card 388 (Sprint 388's card)",
+    ),
+    (
+        "e0559f596",
+        "RUNBOOK-2026-12-03-w2m-r1.md, the first runbook, committed after Sprint 387's close and before card 388 \
+         (Sprint 388's card)",
     ),
 ];
 
