@@ -1126,3 +1126,32 @@ run's seconds owned by parallelism at 387), each corrected by a measurement.
 ("'None new' is not an Emits for code that runs") did not hold the cards, as H5 predicts. Cards 390 and 391 put the
 record and its provenance on a check in code: the gates' records kept and read, a functional card refused that declares
 no Emits, and the empty hash refused on the record's initial state and injected inputs.
+
+### 2026-12-04 — the recentering after Sprint 388: a judge that never stated what it saw, and a frontier that stopped with the evidence
+
+**What happened:** the user stopped the project after Sprint 388 to answer `docs/review-2026-12-03-method-and-theory-r2.md`
+against the whole project. The answer (`docs/response-to-review-method-and-theory-2026-12-03.md`) found the game had
+reached no point past Sprint 068's in 320 sprints. Every Windows recording ended in the Intro scene or the first
+cutscene. The recorder kept the first 32 calls of each function, 3,499 of 69,601,860 calls in one laptop run, with no
+memory contents, floats or COM calls. The call comparison accepted each value from any Windows run on its own, and
+compared kernel handles only by nullness. The project then wrote the method it works by
+(`docs/method-porting-by-observation-2026-12-03.md`), revised it on two reviews whose points were each checked against
+the code and the sources, and wrote the roadmap `docs/rust-port-plan-2026-12-04.md`.
+
+**What worked:** checking each review point against the code before applying it. Two points the reviewer could only
+suspect, values mixed across Windows runs and handle lifetimes, were confirmed in `crates/call_compare/src/lib.rs`
+(951-1010, 720-738), and the second was weaker in the code than the reviewer assumed. Every external claim (Time Travel
+Debugging's 10x-20x, leaf functions without table entries, `D3D11_MAP_WRITE_DISCARD`, Tretmans 1996) was looked up in
+its primary source before it went into the method.
+
+**What got in the way:** the supervisor first applied only the parts of the review that mapped onto cards, and reported
+the review applied; the user found it was not. Each of the method's first drafts was written in a machine register
+(bold-lead bullets, made-up headings, terse lines that needed decoding) and was rejected for it. The first new roadmap
+was a rewrite in a new format and then a list of its own changes, where the user wanted the old plan copied and edited.
+
+**Finding (#119):** a verification loop that does not count what it covers passes for as long as the work goes on, and
+the reviews that read card against card cannot see it. Every check passed from Sprint 068 to Sprint 388 while the
+evidence stood still. The method's rule 3 (each check reports "conforms over X of Y", Y counted by an independent
+witness) and rule 13 (each card states its required state and closes on its checks, and every record reports the
+evidence, verified and execution frontiers) put that count on the record. A second finding: when the user asks for a
+new version of a document, the safe edit is a copy of the old one changed in place.
