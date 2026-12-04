@@ -167,6 +167,116 @@ is the only place the judge works. Items 1 and 2 widen the judge. Until they are
 same slice and cannot show progress toward play. So the evidence comes first: complete, longer Windows recordings, then
 the play path judged against them, then the rest in the order above.
 
+## 6. The graphics path to the first frame, in detail
+
+Item 6 of section 4 is three steps of the roadmap (`docs/rust-port-plan-2026-10-24.md` 176-190): the window on
+AppKit's main thread (8a), the Direct3D 11 boundary to Metal (8b), and the game's first `Present` reaching Metal (8c).
+This section says why they are needed, what each must do, what exists today, and what is not yet known.
+
+### Why the frame matters
+
+The founding direction's premise is that the Windows game runs on the Mac as a Mac program (v0.2 §1), and a game that
+draws nothing is not running. The frame is also the first place w2m's correctness meets the GPU: until then every check
+is of CPU instructions and Windows calls. In play, the game draws about 113 frames a second on the laptop, each with one
+`NtGdiDdDDIPresent`, five `NtGdiDdDDISubmitCommandToHwQueue` and about 310 other system calls
+(`store/laptop-traces/frame-calls-hail-to-the-rainbow.tsv`: 1,132 frames in 10.0 s). Unity 2019.4.40f1 runs Direct3D 11.0
+at feature level 11.1 there, on the laptop's NVIDIA GeForce RTX 3050 (the play runs' `unity.log`).
+
+### What exists today
+
+Nothing that draws. The guest runtime keeps a window as a record in memory (`tools/guest_runtime/windows.c`: "nothing is
+drawn"); a window message it has no rule for stops the run. `tools/guest_runtime/dxgi.c` answers `CreateDXGIFactory`
+and enumerates the laptop's three adapters and one output, and serves no device, swap chain or `Present`. No Direct3D 11
+function is served, and no Metal, CAMetalLayer, AppKit or DXMT code is in the repository. The batch run never reaches a
+device: Unity, started with `-nographics`, forces a null graphics device.
+
+### 8a. The window on AppKit's main thread
+
+What it must do. A Mac window belongs to the process's main thread, which runs AppKit's event loop. In `w2m-vm` the
+main thread today runs the VM; the guest's threads run on vCPU threads. So the main thread becomes the window's owner,
+and the vCPU threads reach it by message: a guest's `CreateWindowExW`, `ShowWindow` or `SetWindowPos` becomes a request
+the main thread carries out on an `NSWindow`, and the window's events (keys, mouse, resize, focus, close) come back as
+Windows messages in the guest thread's queue, `WM_KEYDOWN`, `WM_MOUSEMOVE`, `WM_SIZE`, `WM_INPUT` among them. Each
+Windows window needs a Mac view that a graphics layer can attach to, since DXMT finds its drawing surface from the
+window handle (winemetal's `CreateMetalViewFromHWND`).
+
+What the game needs. Play run 38113343972 leaves the batch path at call 1538 and makes 2,531 more calls; 43 of the 173
+distinct functions it calls have no service, among them `ShowWindow`, `SetWindowPos`, `SetCursor`, `ImmGetContext` and
+`GetRawInputData` (a match of names against `crates/guest_runtime/src/api_ids.txt`). The window itself is not new:
+the batch runs also call `RegisterClassExW` and `CreateWindowExW`; what is new is showing it, sizing it, the input
+method editor (IMM32) and raw input.
+
+How it is judged. The roadmap's gate is a test guest whose window opens and whose messages arrive in the order the
+laptop's play run recorded them. That needs a play recording that holds every message call, which the trace's 32-call
+limit does not give (section 1), so the recording work of section 4, item 1 comes first.
+
+### 8b. The Direct3D 11 boundary to Metal
+
+The chosen part. DXMT, "a Metal-based translation layer for Direct3D 11 and 10" ([DXMT](https://github.com/3Shain/dxmt)),
+ships as two halves: Windows DLLs (`d3d11.dll`, `dxgi.dll`, `d3d10core.dll`, `winemetal.dll`, x86-64 PE files built with
+mingw) and a native library that drives Metal. Its Windows half reaches its native half through Wine's unix calls. Under
+Wine on macOS both halves run in one Mac process. Under w2m the Windows half runs translated inside the VM, as
+UnityPlayer.dll does, and the native half runs in the host, built for arm64 (`docs/superseded/milestone-playable-slice-2026-10-13.md`
+53-84, the study of DXMT v0.80 of 2026-04-23). DXMT's README calls it not ready for end users.
+
+The seam. `winemetal.dll` reaches its native half the Wine 9 way: it asks `NtQueryVirtualMemory` for the library's
+handle, then calls through `__wine_unix_call_dispatcher`, a pointer ntdll exports. w2m needs three pieces there: its
+`NtQueryVirtualMemory` answering that query, a dispatcher in w2m's own ntdll, and each unix call turned into a host
+request that the arm64 library answers. The seam is narrow and typed: `winemetal_thunks.h` declares 64 parameter
+structures, and every pointer that crosses is a `WMTMemoryPointer`, so the host knows which values are guest addresses to
+translate. `winemetal.dll` exports 131 functions.
+
+What DXMT's DLLs import. Against the 297 functions w2m served on 2026-10-13, `d3d11.dll`, `dxgi.dll` and `winemetal.dll`
+import 200 distinct functions, 69 served and 131 not: 89 of the C runtime through the api-ms-win-crt sets, 17 of GDI32's
+D3DKMT kernel thunks, 14 of USER32, 6 of KERNEL32, 3 of ADVAPI32 and 2 of ntdll. The roadmap leaves a choice: serve the
+131, or load Microsoft's own `msvcrt.dll` or `ucrtbase.dll` and serve what those import instead, whichever list is
+shorter. Neither list has been made against today's 309 services.
+
+What is not yet known.
+- Which winemetal calls the game reaches, and how many a frame. Each is a host request; on two vCPUs the batch run's
+  host requests averaged about 23 µs each (3.2 s over about 140,000 requests, the three measuring records of Sprint
+  386, derived). At that cost, 1,000 crossings a frame at 113 frames a second would take 2.6 s of every second, so the
+  count decides whether the seam needs a cheaper path than today's request.
+- Whether Metal can use guest memory without copying. Guest memory is host memory, mapped into the VM, so a vertex
+  buffer or texture the game writes already lies in the host's address space. Metal's no-copy buffers need
+  page-aligned memory, and the host's pages are 16 KB where the guest's are 4 KB; which buffers can be used in place is
+  not measured.
+- The shaders. Unity's Direct3D 11 shaders are DXBC bytecode, which DXMT's native half compiles to Metal. That compiler
+  runs in the host, at native speed; its coverage of the game's shaders is not measured.
+- The adapter the game sees. Today `dxgi.c` reports the laptop's Intel and NVIDIA adapters. DXMT's `dxgi.dll` reports
+  the Mac's GPU. The game chooses its settings from what it is told, so this choice changes what the game does next,
+  and the contract for it (the laptop's adapters, or the Mac's) is not settled.
+- DXMT's build for arm64 outside Wine, and its licence, are not checked here.
+
+How it is judged. The roadmap's gate is a Direct3D 11 test guest whose frame reaches a `CAMetalLayer`, with every
+pointer that crosses the seam a `WMTMemoryPointer` the host translates. The game's own Direct3D calls cannot yet be
+judged against Windows, since the trace records no COM call (section 1): the recording must hook the device's and the
+swap chain's interfaces first.
+
+### 8c. The first frame, then the first scene
+
+What it is. The game's first `IDXGISwapChain::Present` goes through DXMT's `dxgi.dll` to winemetal, which presents a
+drawable on the window's `CAMetalLayer`: milestone B. Then the run goes on to the first scene, which the laptop reaches
+after 325.4 billion instructions in 62 s (`docs/recentering-2026-10-14.md` 35).
+
+How a frame is judged. The founding direction names the rule: a frame is compared under the numerical envelope the
+graphics contract allows, not equality with one GPU's picture (v0.2 §10.2). The laptop's play runs saved frames
+(`lap-20261014T041748433Z-73c66e6a-01/frames/`, ten; the `e61fca06` runs, two each), which are the first pictures to
+compare against. No envelope is written yet.
+
+What comes before it. The roadmap's step 7, the play path's calls from call 1538 to the first Direct3D call, served and
+judged against Windows. And the recordings of section 4, item 1: play mode, every call, the COM calls, recorded input.
+Without them 8a to 8c can be built but not judged.
+
+### The order inside the graphics path
+
+1. Record a play session on the laptop with every call, the COM calls and the window messages, and its input.
+2. Serve and judge the play path from call 1538 to the first Direct3D call (step 7).
+3. The window on AppKit's main thread, with its messages judged against the recording (8a).
+4. List DXMT's imports against today's services, build its native half for arm64, and make the seam (8b), measuring
+   winemetal's calls a frame and their cost on a Direct3D 11 test guest.
+5. The game's first `Present` on a `CAMetalLayer`, compared with the laptop's saved frames (8c), then the first scene.
+
 ## Sources
 
 - [DXMT, GitHub](https://github.com/3Shain/dxmt)
