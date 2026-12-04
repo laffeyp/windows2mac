@@ -7,8 +7,8 @@ project: the code, the stored Windows runs, the roadmap (`docs/rust-port-plan-20
 2026-12-03; the path follows it. Where a figure could not be settled, the text says so.
 
 The review lists four things between here and a played game and calls them the remaining work. This response treats
-them, and the review's other gaps, as necessities: until they are met, w2m is proven on one slice of one game, and
-building further on that slice builds a small part of the goal.
+them, and the review's other gaps, as necessities. Until they are met, w2m is proven on one slice of one game, and
+work built on that slice serves a small part of the goal.
 
 ## 1. What the project is proven on: one slice of one game
 
@@ -33,29 +33,29 @@ no contract cites one. w2m's own run is batch mode and stops when its log holds 
 thread has made its 217 calls (`crates/w2m_vm/src/batch_stop.rs`, `harness/w2m-vm-game.toml`): 80.3 billion
 instructions and 10,513 traced calls on one vCPU, 77.8 billion and 10,477 on two.
 
-**So "conforms" means:** the first 32 calls of each imported function, made in the Intro scene in batch mode, agree
-with Windows. That is a strong check of what it covers and covers almost nothing of the game. The play path, which
+So "conforms" means that the first 32 calls of each imported function, made in the Intro scene in batch mode, agree
+with Windows. The check is exact over what it sees. It sees almost nothing of the game. The play path, which
 leaves the batch path at call 1538 of play run 38113343972, has never run under w2m.
 
 ## 2. What really works
 
-- **x86 instruction semantics.** 458 instruction classes over 250,840 cases, every encoding the encoding generator
+- x86 instruction semantics: 458 instruction classes over 250,840 cases, every encoding the encoding generator
   makes, with starting states drawn at random from width, sign and floating-point boundaries and a page-edge fault case
   for each memory form; 456 classes conform, FSIN and FCOS open in the last bit (`store/case_runner/class-runs-2026-10-29.json`,
   `crates/w2m_vm/src/bin/class_judge.rs`). These cases are generated, not taken from the game, so this judge already
   meets the review's generalisation rule for the CPU. The reference results come from GitHub runners' Intel CPUs, not
   the laptop.
-- **Windows functions, as far as their probes go.** 68 families over 275 stored runs, 273 conforming. Each probe is
+- Windows functions, as far as their probes go: 68 families over 275 stored runs, 273 conforming. Each probe is
   hand-written C with one fixed scenario per row, built around the game's own calls (for example
   `probes/create_file/create_file.c`), so this judge certifies the functions on the game's own inputs only.
-- **The game's batch stretch.** It runs to its reference stop on one vCPU and two, conforming over what the trace
+- The game's batch stretch: it runs to its reference stop on one vCPU and two, conforming over what the trace
   holds (section 1).
-- **Ahead-of-time translation.** UnityPlayer.dll is translated before the run and installed from a cache: the batch
+- Ahead-of-time translation: UnityPlayer.dll is translated before the run and installed from a cache. The batch
   run's in-VM compile time fell from 1,285-1,296 ms to 678-694 ms (Sprint 263), and a worst frame's compiles from 54,996
   to 19,201 (Sprint 266).
-- **One vCPU's speed.** 80,321,378,591 instructions in 24.6 s inside the VM, about 3.26 billion a second, on the
+- One vCPU's speed: 80,321,378,591 instructions in 24.6 s inside the VM, about 3.26 billion a second, on the
   instruction clock (`build/batch_run/record-1795887618000000000`); an exit and its resume cost 832 to 873 ns (Sprint 132).
-- **The checking discipline.** Each check is trusted only after a planted fault has made it fail; the gates rerun the
+- The checking discipline: each check is trusted only after a planted fault has made it fail; the gates rerun the
   class runs, the family runs and the batch run on every change; each run leaves a record the gates check and replay.
 
 ## 3. The review's points, against the project
@@ -65,8 +65,8 @@ leaves the batch path at call 1538 of play run 38113343972, has never run under 
 The review describes the frontier (the game run until it stops, the missing piece built and judged against Windows)
 and the plan's ordered steps. Both are as the records show: the first stop was `GetSystemTimeAsFileTime` 13
 instructions in (Sprint 038), and 80.9 billion instructions were reached within the paper's record of 7 to 14 October.
-What the review does not say is how little of the game the judge sees (section 1). The method's strength, Windows as
-the judge, is only as wide as the recordings.
+The review does not say how little of the game the judge sees (section 1). Windows can judge only what was recorded
+on Windows.
 
 **The parallel form of the frontier is not built.** Nothing in `crates/` or `scripts/` saves, restores or forks a run;
 "snapshot" appears only as a copy-on-write record of image pages (`crates/virtual_memory/src/lib.rs` 523, 530). Every
@@ -162,11 +162,10 @@ the dependencies set: the evidence first, since every later step is judged again
 
 ## 5. What this changes
 
-The work since Sprint 269 has gone into step 6, several vCPUs, measured against the batch stretch. The batch stretch
-is where the judge works today, so it is where step 6 could be measured. Items 1 and 2 widen the judge; until they are
-done, every further step is measured on the same slice and cannot show progress toward play. The order of work after
-this response puts the evidence first: complete, longer Windows recordings, then the play path judged against them,
-then the rest in the order above.
+Since Sprint 269 the work has gone into step 6, several vCPUs, measured on the batch stretch, because the batch stretch
+is the only place the judge works. Items 1 and 2 widen the judge. Until they are done, every step is measured on the
+same slice and cannot show progress toward play. So the evidence comes first: complete, longer Windows recordings, then
+the play path judged against them, then the rest in the order above.
 
 ## Sources
 

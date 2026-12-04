@@ -14,27 +14,27 @@ covers, and what it covers is small), **does not hold**, or **untested**.
 
 ### M1. The running game drives the build
 
-**The claim.** The unmodified game runs until it stops at a missing instruction, an unserved function, an uncovered
+The claim: The unmodified game runs until it stops at a missing instruction, an unserved function, an uncovered
 argument shape or a divergence from Windows; the missing piece is built, and the game runs again, stopping later
 (review, "The method").
 
-**The test.** In its first week the frontier took the game from its first stop, `GetSystemTimeAsFileTime` 13
+The test: In its first week the frontier took the game from its first stop, `GetSystemTimeAsFileTime` 13
 instructions in (Sprint 038), to 80.9 billion instructions (paper Table 1, 7 to 14 October). The Python host reached the
 168-line batch log, milestone A, at Sprint 068. The Rust host today stops at the same place, by rule: once its log holds
 the reference's 168 lines and its main thread the reference's 217 calls (`crates/w2m_vm/src/batch_stop.rs`). From
 Sprint 068 to Sprint 388 the point the game reaches has not moved. The work of those 320 sprints went into the Rust
 port, the translation cache, several vCPUs and the re-take of the reference values on the laptop.
 
-**Verdict: holds narrowly.** The frontier drove the build fast while the game had somewhere new to go, and stopped when
-the recordings stopped. A frontier that ends where the reference ends cannot drive the build past it: the game is the
-specification only as far as Windows has been recorded running it.
+**Verdict: holds narrowly.** The frontier drove the build fast while the game had somewhere new to go. It stopped where
+the recordings stop, and it cannot drive the build past them: the game is the specification only as far as Windows has
+been recorded running it.
 
 ### M2. Windows is the judge, at three grains
 
-**The claim.** Windows judges every instruction class, every function family and the game's own calls; a piece that
+The claim: Windows judges every instruction class, every function family and the game's own calls; a piece that
 passes is correct "in a strong, checkable sense" (review, "Does the method reach the goal?").
 
-**The test, by grain.**
+The test, by grain:
 
 - *Instructions.* 458 classes over 250,840 cases, every encoding the generator makes, starting states drawn from width,
   sign and floating-point boundaries, a page-edge fault for each memory form; 456 conform
@@ -58,19 +58,19 @@ passes is correct "in a strong, checkable sense" (review, "Does the method reach
 
 **Verdict: holds for instructions; holds narrowly for functions; holds narrowly for the game's calls, and there the
 narrowness is severe.** "Conforms, 0 defects" on the game's calls means: of the integer values the first 32 calls of
-each imported function returned in the Intro in batch mode, none fell outside what some Windows run showed. That is a
-real check. It does not support the review's "correct in a strong, checkable sense" for the game as a whole.
+each imported function returned in the Intro in batch mode, none fell outside what some Windows run showed. The check
+is real, and it does not support the review's "correct in a strong, checkable sense" for the game as a whole.
 
-**Prior art.** Differential testing of CPU emulators against hardware found defects in each of QEMU, Valgrind, Pin and
-BOCHS, all widely used and long run on real software (Martignoni et al., "Testing CPU emulators", ISSTA 2009). Software
-running is weak evidence of an emulator's correctness; the instruction judge's generated cases are the right answer to
-that, and the game-call judge has no such cases.
+Prior art: Differential testing of CPU emulators against hardware found defects in each of QEMU, Valgrind, Pin and
+BOCHS, each of which had run real software for years (Martignoni et al., "Testing CPU emulators", ISSTA 2009). Software
+that runs is weak evidence that an emulator is correct. The instruction judge answers that with generated cases; the
+game-call judge has none.
 
 ### M3. A check counts only once a planted fault has made it fail
 
-**The claim.** Every card carries its plants, and each close quotes the judge that caught each one (review).
+The claim: Every card carries its plants, and each close quotes the judge that caught each one (review).
 
-**The test.** The rule is kept, and it works: it found two judges weaker than their builders claimed. At Sprint 386 a
+The test: The rule is kept, and it works: it found two judges weaker than their builders claimed. At Sprint 386 a
 changed row in the stored lock-timing split passed a judge that checked totals only. At Sprint 385 a 10,000-APC test
 caught the APC queue taken outside its lock in 0 of 126 runs. But a plant tests only the fault someone thought to plant.
 No plant has ever tested the trace's 32-call limit, its missing buffers or its missing COM calls, because no one planted
@@ -81,55 +81,55 @@ statement of what each judge observes, which M2 shows is missing for the game's 
 
 ### M4. The plan orders the performance work, each step naming its figure
 
-**The claim.** Each step of `docs/rust-port-plan-2026-10-24.md` names the one figure it moves and the judge that measures
+The claim: Each step of `docs/rust-port-plan-2026-10-24.md` names the one figure it moves and the judge that measures
 it, and closes only on its gate.
 
-**The test.** Steps 1 to 5 closed on their gates. Step 6, several vCPUs, has run since Sprint 269, about 120 sprints;
+The test: Steps 1 to 5 closed on their gates. Step 6, several vCPUs, has run since Sprint 269, about 120 sprints;
 its gates G1 and G3 are met and G4 to G6 are absent (`docs/step-6-census-2026-10-30.md`). The figure step 6 exists to
 move, the game's speed on several threads, has not been measured once: no run has used four vCPUs or six busy threads.
 The lock work measured at Sprint 386 came to about 0.3 s of a 151 s two-vCPU run.
 
 **Verdict: does not hold for step 6.** The step ran 120 sprints on design and lock work before measuring the figure it
-names. The rule is right; it was not followed where it mattered most.
+names. The plan's rule is sound, and step 6 did not follow it.
 
 ### M5. The discipline: one concept a sprint, records over accounts, decisions written down
 
-**The claim.** Signal-Driven Development (`sdd-kit-3/`): every run leaves a structured record the build reads; decisions
+The claim: Signal-Driven Development (`sdd-kit-3/`): every run leaves a structured record the build reads; decisions
 the artifacts settle are made and written with their grounds (review, "The method").
 
-**The test.** Decisions are written with grounds, cards come before their work, and the gates hold the trees they ran on.
+The test: Decisions are written with grounds, cards come before their work, and the gates hold the trees they ran on.
 But the records were partly empty: 27 of the 29 cards from 360 to 388 declare no signals; each gates run writes a
 record of the game run and deletes it before the next (`scripts/gates.sh` 178); and every game record stamps its initial
 state and injected inputs with the hash of empty bytes (`crates/w2m_vm/src/record.rs`). The project has run 388 sprints
 in 61 days; `BLACKBOARD.md` is 582 KB; the user stopped the project on 2026-11-27, when probes had run on GitHub's runner
 for about forty sprints against a standing decision that they run on the laptop, and again on 2026-12-03.
 
-**Verdict: holds narrowly.** The discipline keeps an audit trail and catches defects in what it checks. It did not keep
-its own records full, and it did not keep the work aimed at the goal: its reviews checked cards against cards, and none
-until this one asked how much of the game the judge sees.
+**Verdict: holds narrowly.** The discipline keeps an audit trail and catches defects in what it checks. It left its own
+records partly empty, and it did not keep the work aimed at the goal. Its reviews checked cards against cards; none
+before this one asked how much of the game the judge sees.
 
 ## The theory
 
 ### T1. Correctness is a relation over what the program can observe
 
-**The claim.** What must match is what the game can observe, each kind under its own relation: exact bits, a state
+The claim: What must match is what the game can observe, each kind under its own relation: exact bits, a state
 relation, an allowed outcome set, a partial order, a numerical envelope, a progress obligation (v0.2 §3).
 
-**The test.** The relations are sound and well chosen. Of the six, the game-call judge applies exact values (integers),
+The test: The relations are sound and well chosen. Of the six, the game-call judge applies exact values (integers),
 a state relation of a weak kind (system-assigned values held through one-to-one maps, pointers by nullness), and an
 allowed outcome set (a value conforms when some run shows it). It applies no partial order beyond pairing threads, no
 numerical envelope (floats are not compared at all), and no progress obligation (a run past the reference is not judged).
 The class judge compares exact bits and holds FSIN and FCOS open rather than under an envelope.
 
-**Verdict: holds as theory; enacted for two of its six relations.** The theory names what must be checked; the
-judges check a part of it.
+**Verdict: holds as theory; enacted for two of its six relations.** The theory names six things to check, and the
+judges check two.
 
 ### T2. Do each piece of work at the earliest valid stage
 
-**The claim.** Fix the game, the Mac and the installation, and compile away what no longer depends on live input:
+The claim: Fix the game, the Mac and the installation, and compile away what no longer depends on live input:
 partial evaluation, "a compiler for one game on one machine" (v0.2 §2, §6; review).
 
-**The test.** One form is built: UnityPlayer.dll translated ahead of time and installed from a cache, which halved the
+The test: One form is built: UnityPlayer.dll translated ahead of time and installed from a cache, which halved the
 in-VM compile time (1,285-1,296 ms to 678-694 ms, Sprint 263). Stable lookups collapsed to constants, specialised object
 operations, precomputed graphics pipelines: none is built.
 
@@ -138,24 +138,24 @@ the specialising compiler the theory describes does not exist yet.
 
 ### T3. Complete behavioural specifications can be turned into correct implementations by generation and verification
 
-**The claim.** The founding premise: the project's own generation and automated verification system turns complete
+The claim: The founding premise: the project's own generation and automated verification system turns complete
 specifications into correct implementations; a contract compiler derives tests, generators, checkers and trace
 normalisation from machine-readable contracts (v0.2 §1, §11.2).
 
-**The test.** The contracts exist as row files: 75 contract ids, 121 versions under `contracts/`, each the expected
+The test: The contracts exist as row files: 75 contract ids, 121 versions under `contracts/`, each the expected
 answers of a probe, read by the family judge. None is compiled into anything. The implementations, the C guest runtime
 and the Rust host, are written by hand, card by card, and checked against the rows. No contract generates a test case;
 the only generated cases are the instruction judge's, which come from the encoding generator, not from a contract.
 
-**Verdict: untested.** The project has built the verification half of the premise and not the generation half. What it
-practises is test-driven porting against recorded Windows behaviour, which is useful and is not the premise.
+**Verdict: untested.** The project has built the verification half of the premise and not the generation half. It
+practises test-driven porting against recorded Windows behaviour. That is useful, and it is not the premise.
 
 ### T4. The frontier is active learning, approximately correct on the distribution sampled
 
-**The claim.** Probes are membership queries; conformance testing stands in for equivalence queries; so at best the
+The claim: Probes are membership queries; conformance testing stands in for equivalence queries; so at best the
 runtime is approximately correct on the distribution the recordings sample (paper §4.1, after Angluin 1988).
 
-**The test.** The framing is honest about its limit, and the limit is worse than it says. Angluin's replacement of an
+The test: the framing states its limit, and the limit is worse than it says. Angluin's replacement of an
 equivalence oracle by testing gives its guarantee for examples drawn independently from a distribution. The game's
 trace is one dependent trajectory per run, cut to 32 calls a function, from one scene, in batch mode; 14 runs of the same
 stretch are close to one sample, not 14. The family probes are queries chosen by hand around the game's own calls. So
@@ -167,9 +167,9 @@ certified only where it was sampled. The sampling is one scene.
 
 ### T5. Batch mode stands in for play
 
-**The claim.** Implicit in the plan: milestone A is batch-mode parity, and steps 1 to 6 are measured on the batch run.
+The claim: Implicit in the plan: milestone A is batch-mode parity, and steps 1 to 6 are measured on the batch run.
 
-**The test.** The batch run passes `-batchmode -nographics`, so Unity forces a null graphics device ("Forcing GfxDevice:
+The test: The batch run passes `-batchmode -nographics`, so Unity forces a null graphics device ("Forcing GfxDevice:
 Null" in the batch logs). The play run leaves the batch path at its call 1538 of 4,067 (run 38113343972) and goes on to
 IMM32, raw input, DXGI and Direct3D 11. The game's demand figures (4.6 billion instructions a second over six threads,
 37,600 system calls a second) are play figures; the batch run's thread mix and call rates have not been compared with
@@ -179,10 +179,10 @@ them.
 
 ### T6. One vCPU's rate, multiplied, reaches play
 
-**The claim.** One vCPU at about 3.2 billion instructions a second clears the busiest thread's 1.33 billion 2.4 times;
+The claim: One vCPU at about 3.2 billion instructions a second clears the busiest thread's 1.33 billion 2.4 times;
 the game's 4.6 billion needs about 1.4 vCPUs (review, "The speed arithmetic").
 
-**The test.** The 3.2 billion is measured on the instruction clock, which skips time when no thread can run
+The test: The 3.2 billion is measured on the instruction clock, which skips time when no thread can run
 (`tools/guest_runtime/runtime.h` 296-298): 80.3 billion instructions in 24.6 s of VM time, in a run of about 102 s of wall
 time. On two vCPUs on the wall clock the same work takes 150-152 s. No run has used four vCPUs or six busy threads, and
 the 211 s of thread hand-overs on two vCPUs mixes idle and running time (`crates/w2m_vm/src/run.rs` 2112, 2279-2283).
