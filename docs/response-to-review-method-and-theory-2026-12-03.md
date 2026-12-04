@@ -193,7 +193,8 @@ device: Unity, started with `-nographics`, forces a null graphics device.
 ### 8a. The window on AppKit's main thread
 
 What it must do. A Mac window belongs to the process's main thread, which runs AppKit's event loop. In `w2m-vm` the
-main thread today runs the VM; the guest's threads run on vCPU threads. So the main thread becomes the window's owner,
+main thread today starts a thread per vCPU and the host's helper threads, then waits for them to end
+(`crates/w2m_vm/src/run.rs` 1720-1755); it runs no event loop. So the main thread becomes the window's owner,
 and the vCPU threads reach it by message: a guest's `CreateWindowExW`, `ShowWindow` or `SetWindowPos` becomes a request
 the main thread carries out on an `NSWindow`, and the window's events (keys, mouse, resize, focus, close) come back as
 Windows messages in the guest thread's queue, `WM_KEYDOWN`, `WM_MOUSEMOVE`, `WM_SIZE`, `WM_INPUT` among them. Each
@@ -201,10 +202,11 @@ Windows window needs a Mac view that a graphics layer can attach to, since DXMT 
 window handle (winemetal's `CreateMetalViewFromHWND`).
 
 What the game needs. Play run 38113343972 leaves the batch path at call 1538 and makes 2,531 more calls; 43 of the 173
-distinct functions it calls have no service, among them `ShowWindow`, `SetWindowPos`, `SetCursor`, `ImmGetContext` and
-`GetRawInputData` (a match of names against `crates/guest_runtime/src/api_ids.txt`). The window itself is not new:
-the batch runs also call `RegisterClassExW` and `CreateWindowExW`; what is new is showing it, sizing it, the input
-method editor (IMM32) and raw input.
+distinct functions it calls have no service, among them `ShowWindow` (called once in the trace), `SetWindowPos` (4), `SetCursor`,
+`ImmGetContext` and `GetRawInputData` (each at the trace's limit of 32), none in `crates/guest_runtime/src/api_ids.txt`.
+The window itself is not new: batch run `c8814547-01` also calls `RegisterClassExW` and `CreateWindowExW` once each, and
+the guest runtime serves both (`windows.c` 7-11). What is new is showing the window, sizing it, the input method editor
+(IMM32) and raw input.
 
 How it is judged. The roadmap's gate is a test guest whose window opens and whose messages arrive in the order the
 laptop's play run recorded them. That needs a play recording that holds every message call, which the trace's 32-call
@@ -230,13 +232,12 @@ What DXMT's DLLs import. Against the 297 functions w2m served on 2026-10-13, `d3
 import 200 distinct functions, 69 served and 131 not: 89 of the C runtime through the api-ms-win-crt sets, 17 of GDI32's
 D3DKMT kernel thunks, 14 of USER32, 6 of KERNEL32, 3 of ADVAPI32 and 2 of ntdll. The roadmap leaves a choice: serve the
 131, or load Microsoft's own `msvcrt.dll` or `ucrtbase.dll` and serve what those import instead, whichever list is
-shorter. Neither list has been made against today's 309 services.
+shorter. Neither list has been made against today's services (313 lines in `api_ids.txt`).
 
 What is not yet known.
-- Which winemetal calls the game reaches, and how many a frame. Each is a host request; on two vCPUs the batch run's
-  host requests averaged about 23 µs each (3.2 s over about 140,000 requests, the three measuring records of Sprint
-  386, derived). At that cost, 1,000 crossings a frame at 113 frames a second would take 2.6 s of every second, so the
-  count decides whether the seam needs a cheaper path than today's request.
+- Which winemetal calls the game reaches, and how many a frame. Each is a host request. The whole batch run makes
+  38,817 host requests on one vCPU (Sprint 386's count of `hvc #8` exits). An exit and its resume alone take 832 to 873 ns (Sprint 132); the time to serve a request end to end is not
+  measured. The count a frame, and that time, decide whether the seam needs a cheaper path than today's request.
 - Whether Metal can use guest memory without copying. Guest memory is host memory, mapped into the VM, so a vertex
   buffer or texture the game writes already lies in the host's address space. Metal's no-copy buffers need
   page-aligned memory, and the host's pages are 16 KB where the guest's are 4 KB; which buffers can be used in place is
