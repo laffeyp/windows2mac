@@ -1288,6 +1288,7 @@ impl Guest {
         let slot = VCPU_AREA + k * VCPU_STRIDE;
         let stack_pages = RUNTIME_STACK_SIZE / PAGE;
         let pages = VcpuPages {
+            index: k,
             monitor: slot,
             state: slot + PAGE,
             stack: slot + 2 * PAGE,

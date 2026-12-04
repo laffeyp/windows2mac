@@ -92,6 +92,9 @@ pub const NATIVE_OPERANDS: u64 = 0x300;
 /// later vCPU's in its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VcpuPages {
+    /// the vCPU's index, 0 for the first and `k` for the vCPU `Guest::private_chain(k)` made (Sprint 388): the request
+    /// record a child's KERNEL 33 posts on (`cross_process::Client::request`)
+    pub index: u64,
     pub monitor: u64,
     pub state: u64,
     /// the runtime stack's first page, `RUNTIME_STACK_SIZE` bytes (Sprint 328)
@@ -105,6 +108,7 @@ pub struct VcpuPages {
 
 impl VcpuPages {
     pub const FIRST: VcpuPages = VcpuPages {
+        index: 0,
         monitor: guest_runtime::layout::MONITOR_DATA,
         state: guest_runtime::layout::MONITOR_SIZE + guest_runtime::layout::STATE_OFF,
         stack: guest_runtime::layout::RUNTIME_STACK,

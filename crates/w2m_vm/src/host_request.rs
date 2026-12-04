@@ -174,7 +174,8 @@ fn child_request(guest: &mut Guest, a: [u64; 4]) -> Result<Option<u64>, HostErro
     let (result, second, wake) = match &held.link {
         Some(crate::turns::Link::Child(link)) => link.request(a, &guest.layout.maps).map_err(HostError::Failed)?,
         // the maps were posted once at the child's start (`w2m-vm --child`)
-        Some(crate::turns::Link::Client(client)) => client.request(a),
+        // on the record of the requesting vCPU (Sprint 388; card 3 of the host-requests design)
+        Some(crate::turns::Link::Client(client)) => client.request(guest.served.vcpu.index as usize, a),
         _ => return Ok(None),
     };
     drop(held);

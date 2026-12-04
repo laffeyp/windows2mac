@@ -9,9 +9,11 @@
 //!
 //! The page is a second layout on the same anonymous 64 KB file the turn form maps (`turns::PAGE_SIZE`,
 //! `shared::anonymous_file`): word DOORBELL, which the server waits on, then a slot of SLOT words per child. A request
-//! is one round trip: the client writes its message and arguments, stores its state POSTED, raises the doorbell and
-//! waits on its state; the server serves it, writes the result and second word, then the state, ANSWERED, by a release
-//! store after the answer's words, and wakes the slot. Words two processes wait on are waited on with
+//! is one round trip: the client writes its arguments on the request record of its vCPU (from Sprint 388, one record a
+//! vCPU in the child's slot, `RECORDS`; the child's end and stop are the slot's own messages), stores the record's
+//! state POSTED, raises the doorbell and waits on the state; the server serves it, writes the result and second word,
+//! then the state, ANSWERED, by a release store after the answer's words, and wakes the record. Words two processes
+//! wait on are waited on with
 //! `os_sync_wait_on_address` and OS_SYNC_WAIT_ON_ADDRESS_SHARED, as `shared.rs` waits; the doorbell wait times out
 //! every 100 ms, and the server then looks whether each child is still there, as `shared::Page::wait_until_alive`
 //! looks.
@@ -81,12 +83,10 @@ const PAGE_SIZE: usize = crate::turns::PAGE_SIZE;
 const DOORBELL: usize = 0;
 const SLOT: usize = 1024;
 const SLOTS: usize = PAGE_SIZE / 8 / SLOT - 1;
-/// A slot's words: the request's state, its message, its sub-operation and three arguments, then its answer.
+/// A slot's words: the state and message of the child's end and its stop, the two messages a child posts once (a
+/// KERNEL 33 request posts on a record of its vCPU's, from Sprint 388; `RECORDS`).
 const STATE: usize = 0;
 const MESSAGE: usize = 1;
-const ARGS: usize = 2;
-const RESULT: usize = 6;
-const SECOND: usize = 7;
 /// the code an ENDED message carries
 const EXIT_CODE: usize = 8;
 /// raised by the server after every waking answer, waited on by the child's link thread (card 4f3)
@@ -104,23 +104,39 @@ const MAPS_MAX: usize = 256;
 /// its vCPUs is parked with no blocked thread holding a deadline, even otherwise, so a post cleared and made again
 /// between two of the server's looks still reads as a change
 const PARKED: usize = MAPS + 3 * MAPS_MAX;
-/// whether a REQUEST's answer woke (`Answer::wake`), written with RESULT and SECOND before the state: the requester
-/// readies its own blocked threads in its own service, as `host_request::wake_blocked` does (Sprint 364)
-const WOKE: usize = PARKED + 1;
-const _: () = assert!(WOKE < SLOT);
+/// The request records (Sprint 388; card 3 of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): one
+/// record of RECORD_WORDS words per vCPU of a child, `MAX_VCPUS` of them, from word `RECORDS` of its slot, so two vCPU
+/// threads of one child, each with a KERNEL 33 in flight, post and wait on records of their own. A record holds the
+/// request's state, its sub-operation and three arguments (`R_ARGS`, four words), its answer (`R_RESULT`, `R_SECOND`)
+/// and whether the answer woke (`R_WOKE`, `Answer::wake`: the requester readies its own blocked threads in its own
+/// service, as `host_request::wake_blocked` does, Sprint 364), the words written before the state's release store.
+/// The doorbell stays one word, and the server serves each posted record under `kernel`, one at a time.
+const RECORDS: usize = PARKED + 2;
+const RECORD_WORDS: usize = 8;
+const RECORD_COUNT: usize = guest_runtime::layout::MAX_VCPUS as usize;
+const R_STATE: usize = 0;
+const R_ARGS: usize = 1;
+const R_RESULT: usize = 5;
+const R_SECOND: usize = 6;
+const R_WOKE: usize = 7;
+const _: () = assert!(RECORDS == 910 && RECORDS + RECORD_WORDS * RECORD_COUNT <= SLOT);
 
-/// A slot's states.
+/// A slot's and a record's states.
 const IDLE: u64 = 0;
 const POSTED: u64 = 1;
 const ANSWERED: u64 = 2;
-/// A posted slot's messages: a KERNEL 33 request, the child's end, its stop.
-const REQUEST: u64 = 1;
+/// A posted slot's messages: the child's end, its stop.
 const ENDED: u64 = 2;
 const STOPPED: u64 = 3;
 
 /// The index of word `w` of slot `slot`.
 fn word(slot: usize, w: usize) -> usize {
     (1 + slot) * SLOT + w
+}
+
+/// The index of word `w` of the request record of vCPU `vcpu` of slot `slot`.
+fn record(slot: usize, vcpu: usize, w: usize) -> usize {
+    word(slot, RECORDS + RECORD_WORDS * vcpu + w)
 }
 
 /// The page as one thread or process maps it: its words as atomics, each reached by atomics of its own size only.
@@ -562,42 +578,57 @@ fn weigh_deadlock(served: &Served, kernel: &KernelLock, page: &Words, quiet: &mu
 /// which is under it as the design puts it ("the children's table is under it too"): a spawn made under `kernel` adopts
 /// its child with no other order to meet, and the look at the children takes the table alone.
 fn serve_posted(served: &Served, kernel_lock: &KernelLock, page: &Words, me: &RequestServerThread) {
-    let posted: Vec<usize> = (0..SLOTS)
-        .filter(|&s| page.at(word(s, STATE)).load(Ordering::Acquire) == POSTED)
-        .collect();
+    // every posted record of each slot (a child's request, one record a vCPU), then the slot's own message (its end or
+    // its stop): `(slot, Some(vCPU))` and `(slot, None)`
+    let mut posted: Vec<(usize, Option<usize>)> = Vec::new();
+    for s in 0..SLOTS {
+        for v in 0..RECORD_COUNT {
+            if page.at(record(s, v, R_STATE)).load(Ordering::Acquire) == POSTED {
+                posted.push((s, Some(v)));
+            }
+        }
+        if page.at(word(s, STATE)).load(Ordering::Acquire) == POSTED {
+            posted.push((s, None));
+        }
+    }
     if posted.is_empty() {
         return;
     }
     let mut kernel = kernel_lock.take_for_request_server(me);
     let mut children = served.children.lock().unwrap_or_else(|e| e.into_inner());
     let mut wake = false;
-    for c in children.iter_mut().filter(|c| !c.refused && posted.contains(&c.slot)) {
-        let s = c.slot;
+    for (s, vcpu) in posted {
+        let Some(c) = children.iter_mut().find(|c| c.slot == s && !c.refused) else {
+            continue;
+        };
         served.requests.fetch_add(1, Ordering::AcqRel);
-        let message = page.at(word(s, MESSAGE)).load(Ordering::Relaxed);
-        let a = std::array::from_fn(|k| page.at(word(s, ARGS + k)).load(Ordering::Relaxed));
-        let answer = match message {
-            REQUEST => map_memory(c).and_then(|()| {
-                let maps = c.maps.get_or_insert_with(|| read_maps(page, s));
-                let mapped = c.memory.as_ref().expect("mapped above");
-                let mut memory = MappedMemoryView::new(crate::guest::memory_view(mapped), maps);
-                match kernel.objects.request(c.pid, a, &mut memory) {
-                    Ok(answer) if answer.spawn.is_some() => Err("a grandchild process: not served yet".into()),
-                    Ok(answer) => Ok((answer.result, answer.second, answer.wake)),
-                    Err(e) => Err(e),
+        let answer = match vcpu {
+            Some(v) => {
+                let a = std::array::from_fn(|k| page.at(record(s, v, R_ARGS + k)).load(Ordering::Relaxed));
+                map_memory(c).and_then(|()| {
+                    let maps = c.maps.get_or_insert_with(|| read_maps(page, s));
+                    let mapped = c.memory.as_ref().expect("mapped above");
+                    let mut memory = MappedMemoryView::new(crate::guest::memory_view(mapped), maps);
+                    match kernel.objects.request(c.pid, a, &mut memory) {
+                        Ok(answer) if answer.spawn.is_some() => Err("a grandchild process: not served yet".into()),
+                        Ok(answer) => Ok((answer.result, answer.second, answer.wake)),
+                        Err(e) => Err(e),
+                    }
+                })
+            }
+            None => match page.at(word(s, MESSAGE)).load(Ordering::Relaxed) {
+                ENDED => {
+                    c.ended = true;
+                    let code = page.at(word(s, EXIT_CODE)).load(Ordering::Relaxed);
+                    Ok((0, 0, kernel.objects.end(c.pid, code)))
                 }
-            }),
-            ENDED => {
-                c.ended = true;
-                let code = page.at(word(s, EXIT_CODE)).load(Ordering::Relaxed);
-                Ok((0, 0, kernel.objects.end(c.pid, code)))
-            }
-            STOPPED => {
-                c.ended = true;
-                served.stop(format!("child process {}: {}", c.pid, read_stop_text(page, s)));
-                Ok((0, 0, false))
-            }
-            other => Err(format!("message {other}")),
+                STOPPED => {
+                    c.ended = true;
+                    served.stop(format!("child process {}: {}", c.pid, read_stop_text(page, s)));
+                    Ok((0, 0, false))
+                }
+                other => Err(format!("message {other}")),
+            },
         };
         let (result, second, waking) = match answer {
             Ok(answer) => answer,
@@ -608,13 +639,22 @@ fn serve_posted(served: &Served, kernel_lock: &KernelLock, page: &Words, me: &Re
                 continue;
             }
         };
-        #[cfg(test)]
-        served.answer_pause.before_the_answers_words();
-        page.at(word(s, RESULT)).store(result, Ordering::Relaxed);
-        page.at(word(s, SECOND)).store(second, Ordering::Relaxed);
-        page.at(word(s, WOKE)).store(u64::from(waking), Ordering::Relaxed);
-        page.at(word(s, STATE)).store(ANSWERED, Ordering::Release);
-        page.wake_every(word(s, STATE));
+        match vcpu {
+            Some(v) => {
+                #[cfg(test)]
+                served.answer_pause.before_the_answers_words();
+                page.at(record(s, v, R_RESULT)).store(result, Ordering::Relaxed);
+                page.at(record(s, v, R_SECOND)).store(second, Ordering::Relaxed);
+                page.at(record(s, v, R_WOKE))
+                    .store(u64::from(waking), Ordering::Relaxed);
+                page.at(record(s, v, R_STATE)).store(ANSWERED, Ordering::Release);
+                page.wake_every(record(s, v, R_STATE));
+            }
+            None => {
+                page.at(word(s, STATE)).store(ANSWERED, Ordering::Release);
+                page.wake_every(word(s, STATE));
+            }
+        }
         wake |= waking;
     }
     let live: Vec<usize> = children
@@ -762,20 +802,30 @@ impl Client {
         Ok(())
     }
 
-    /// A KERNEL 33 request, (sub-operation, a1, a2, a3): its result, its second word, and whether it woke (a pipe
-    /// written or read, an event set, a close that broke a pipe), so the child readies its own blocked threads in its
-    /// own service (Sprint 364).
-    pub fn request(&self, a: [u64; 4]) -> (u64, u64, bool) {
+    /// A KERNEL 33 request, (sub-operation, a1, a2, a3), posted on the request record of vCPU `vcpu` (Sprint 388; one
+    /// record a vCPU, so two vCPU threads of the child each have a request in flight): its result, its second word,
+    /// and whether it woke (a pipe written or read, an event set, a close that broke a pipe), so the child readies its
+    /// own blocked threads in its own service (Sprint 364). A vCPU's record is posted by that vCPU's thread alone.
+    pub fn request(&self, vcpu: usize, a: [u64; 4]) -> (u64, u64, bool) {
+        assert!(
+            vcpu < RECORD_COUNT,
+            "vCPU {vcpu} has no request record of {RECORD_COUNT}"
+        );
+        let s = self.slot;
         for (k, w) in a.into_iter().enumerate() {
-            self.page.at(word(self.slot, ARGS + k)).store(w, Ordering::Relaxed);
+            self.page.at(record(s, vcpu, R_ARGS + k)).store(w, Ordering::Relaxed);
         }
-        let (result, second) = self.round_trip(REQUEST);
-        // read after the state's acquire in `round_trip`, which the server's release store follows
-        (
-            result,
-            second,
-            self.page.at(word(self.slot, WOKE)).load(Ordering::Relaxed) != 0,
-        )
+        self.page.at(record(s, vcpu, R_STATE)).store(POSTED, Ordering::Release);
+        ring(&self.page);
+        self.wait_answered(record(s, vcpu, R_STATE));
+        // read after the state's acquire in `wait_answered`, which the server's release store follows
+        let answer = (
+            self.page.at(record(s, vcpu, R_RESULT)).load(Ordering::Relaxed),
+            self.page.at(record(s, vcpu, R_SECOND)).load(Ordering::Relaxed),
+            self.page.at(record(s, vcpu, R_WOKE)).load(Ordering::Relaxed) != 0,
+        );
+        self.page.at(record(s, vcpu, R_STATE)).store(IDLE, Ordering::Relaxed);
+        answer
     }
 
     /// The child's end, with its exit code: the server closes what it held and wakes every process.
@@ -805,16 +855,23 @@ impl Client {
         self.round_trip(STOPPED);
     }
 
-    /// The message posted (its words written before), the doorbell raised, and the answer waited for: its result and
-    /// second word, read after the state's acquire, which the server's release store follows the answer's words.
-    fn round_trip(&self, message: u64) -> (u64, u64) {
+    /// The slot's message posted (the end or the stop, its words written before), the doorbell raised, and the answer
+    /// waited for.
+    fn round_trip(&self, message: u64) {
         let s = self.slot;
         self.page.at(word(s, MESSAGE)).store(message, Ordering::Relaxed);
         self.page.at(word(s, STATE)).store(POSTED, Ordering::Release);
         ring(&self.page);
+        self.wait_answered(word(s, STATE));
+        self.page.at(word(s, STATE)).store(IDLE, Ordering::Relaxed);
+    }
+
+    /// The state word `state` waited on until the server answers it (ANSWERED, the server's release store after the
+    /// answer's words): spin up to `ANSWER_SPIN`, then block on it.
+    fn wait_answered(&self, state: usize) {
         let posted = Instant::now();
         loop {
-            let seen = self.page.at(word(s, STATE)).load(Ordering::Acquire);
+            let seen = self.page.at(state).load(Ordering::Acquire);
             if seen == ANSWERED {
                 break;
             }
@@ -822,14 +879,8 @@ impl Client {
                 std::hint::spin_loop();
                 continue;
             }
-            self.page.wait(word(s, STATE), seen);
+            self.page.wait(state, seen);
         }
-        let answer = (
-            self.page.at(word(s, RESULT)).load(Ordering::Relaxed),
-            self.page.at(word(s, SECOND)).load(Ordering::Relaxed),
-        );
-        self.page.at(word(s, STATE)).store(IDLE, Ordering::Relaxed);
-        answer
     }
 }
 
@@ -884,6 +935,7 @@ mod tests {
     const NAME: &str = "cross_process::tests::ten_thousand_pipe_writes_from_another_process_arrive_whole_and_in_order";
     const PAUSED: &str =
         "cross_process::tests::an_answer_paused_before_its_words_is_read_only_once_its_words_are_written";
+    const TWO_WRITERS: &str = "cross_process::tests::two_writer_threads_of_another_process_each_arrive_whole_and_in_order_on_their_own_records";
     const PARENT: u64 = 4096;
     const CHILD: u64 = 4100;
     /// where each process's request buffer is, by the guest's address
@@ -902,9 +954,11 @@ mod tests {
     /// ns over 1,636 requests, which a 1 ms ceiling failed)
     const P99_CEILING: Duration = LOOK_EVERY.checked_div(2).unwrap();
 
-    /// The stream the second process writes, byte `i`.
-    fn stream_byte(i: u64) -> u8 {
-        (i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8
+    /// The stream writer `writer` of the second process writes, byte `i`: seven bits of a hash of `i`, and the writer's
+    /// number (0 or 1) in the top bit, so the bytes of the two writers, which a pipe interleaves, tell apart and each
+    /// writer's own subsequence is checked on its own (Sprint 388).
+    fn stream_byte(writer: u64, i: u64) -> u8 {
+        ((i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as u8) | ((writer as u8) << 7)
     }
 
     /// The length of request `k`, 1 to 100 bytes.
@@ -923,7 +977,18 @@ mod tests {
     /// 102,094,250 ns).
     #[test]
     fn ten_thousand_pipe_writes_from_another_process_arrive_whole_and_in_order() {
-        the_judge(NAME, 0);
+        the_judge(NAME, 0, 1);
+    }
+
+    /// Sprint 388's judge (card 3 of `docs/design-host-requests-off-the-runtime-word-2026-11-26.md`): the same judge
+    /// with two writer threads in the second process, each making 10,000 PIPE_WRITE requests on the request record of
+    /// its own vCPU (writer `k` is vCPU `k`), each writer's bytes tagged with its number in the top bit. A pipe
+    /// interleaves the writers' chunks, so the reader splits the bytes it read by tag and holds each writer's stream
+    /// whole and in order: with both writers on one record, one's arguments overwrite the other's and a chunk is
+    /// written twice, or an answer is read by the wrong writer, or a writer waits on an answer that never comes.
+    #[test]
+    fn two_writer_threads_of_another_process_each_arrive_whole_and_in_order_on_their_own_records() {
+        the_judge(TWO_WRITERS, 0, 2);
     }
 
     /// The same judge with the server pausing 1 ms before every 100th answer's words (`AnswerPause`), set in this
@@ -932,12 +997,12 @@ mod tests {
     /// read differ from the bytes written. The median's figures are the unpaused test's.
     #[test]
     fn an_answer_paused_before_its_words_is_read_only_once_its_words_are_written() {
-        the_judge(PAUSED, 100);
+        the_judge(PAUSED, 100, 1);
     }
 
-    /// The two-process judge, the server pausing before every `pause_every`th answer (0: never); the second process
-    /// is this binary run again with `--exact name`.
-    fn the_judge(name: &str, pause_every: u64) {
+    /// The two-process judge, the server pausing before every `pause_every`th answer (0: never), the second process
+    /// running `writers` writer threads, one a vCPU; the second process is this binary run again with `--exact name`.
+    fn the_judge(name: &str, pause_every: u64, writers: u64) {
         if let Ok(peer) = std::env::var(PEER) {
             return write_the_stream(&peer);
         }
@@ -978,13 +1043,14 @@ mod tests {
         let page_fd = server.page_descriptor().unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])
-            .env(PEER, format!("{page_fd} {memory_fd} 0 {write_end}"))
+            .env(PEER, format!("{page_fd} {memory_fd} 0 {write_end} {writers}"))
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let mut out = child.stdout.take().unwrap();
         server.adopt(0, CHILD, child, &memory).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(600);
+        // the writers' 10,000 requests take about 2 s a writer; a writer whose answer never comes is found here
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut read = Vec::new();
         loop {
             let seen = kernel.first.wakes().now();
@@ -1001,59 +1067,80 @@ mod tests {
             if let Some(stop) = server.stopped() {
                 panic!("the server stopped the run: {stop}");
             }
-            assert!(Instant::now() < deadline, "the pipe not broken after 600 s");
+            assert!(Instant::now() < deadline, "the pipe not broken after 120 s");
             kernel.first.wakes().wait_past(seen, Duration::from_secs(1));
         }
         let mut printed = String::new();
         std::io::Read::read_to_string(&mut out, &mut printed).unwrap();
         server.end();
         assert_eq!(server.stopped(), None, "the server's stop");
-        let Some(line) = printed.lines().find(|l| l.starts_with("cross-process peer: ")) else {
-            panic!("the second process printed no result:\n{printed}");
-        };
-        println!("{line}");
-        let number_after = |key: &str| -> u64 {
-            line.split(key)
-                .nth(1)
-                .unwrap()
-                .split(' ')
-                .next()
-                .unwrap()
-                .parse()
-                .unwrap()
-        };
-        let (written, requests, median, p99) = (
-            number_after("wrote "),
-            number_after("bytes in "),
-            number_after("median "),
-            number_after("p99 "),
-        );
-        assert_eq!(read.len() as u64, written, "the bytes read against the bytes written");
-        if let Some(at) = (0..read.len()).find(|&i| read[i] != stream_byte(i as u64)) {
+        let lines: Vec<&str> = printed
+            .lines()
+            .filter(|l| l.starts_with("cross-process peer: "))
+            .collect();
+        if lines.len() != writers as usize {
             panic!(
-                "byte {at} of {written} read 0x{:02x}, written 0x{:02x}: out of order",
-                read[at],
-                stream_byte(at as u64)
+                "the second process printed {} results of {writers}:\n{printed}",
+                lines.len()
             );
         }
-        // a wake lost on a fraction of requests falls back on the server's 100 ms timeout, which the median hides
-        assert!(
-            p99 < P99_CEILING.as_nanos() as u64,
-            "p99 round trip {p99} ns, median {median} ns"
-        );
-        assert!(median < 1_000_000, "median round trip {median} ns");
-        if pause_every == 0 && std::env::var(ALONE).is_ok() {
-            assert!(median < 10_000, "median round trip {median} ns, alone");
+        let mut read_total = 0;
+        for line in lines {
+            println!("{line}");
+            let number_after = |key: &str| -> u64 {
+                line.split(key)
+                    .nth(1)
+                    .unwrap()
+                    .split(' ')
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            };
+            let (writer, written, requests, median, p99) = (
+                number_after("writer "),
+                number_after("wrote "),
+                number_after("bytes in "),
+                number_after("median "),
+                number_after("p99 "),
+            );
+            // this writer's own bytes, by the tag in the top bit: its stream whole and in order
+            let mine: Vec<u8> = read.iter().copied().filter(|&b| u64::from(b >> 7) == writer).collect();
+            assert_eq!(
+                mine.len() as u64,
+                written,
+                "writer {writer}: the bytes read against the bytes written"
+            );
+            if let Some(at) = (0..mine.len()).find(|&i| mine[i] != stream_byte(writer, i as u64)) {
+                panic!(
+                    "writer {writer}: byte {at} of {written} read 0x{:02x}, written 0x{:02x}: out of order",
+                    mine[at],
+                    stream_byte(writer, at as u64)
+                );
+            }
+            read_total += mine.len();
+            // a wake lost on a fraction of requests falls back on the server's 100 ms timeout, which the median hides
+            assert!(
+                p99 < P99_CEILING.as_nanos() as u64,
+                "writer {writer}: p99 round trip {p99} ns, median {median} ns"
+            );
+            assert!(median < 1_000_000, "writer {writer}: median round trip {median} ns");
+            if pause_every == 0 && writers == 1 && std::env::var(ALONE).is_ok() {
+                assert!(median < 10_000, "median round trip {median} ns, alone");
+            }
+            assert_eq!(requests, REQUESTS as u64, "writer {writer}: the requests made");
         }
-        assert_eq!(requests, REQUESTS as u64, "the requests made");
+        assert_eq!(read.len(), read_total, "bytes read that no writer wrote");
     }
 
-    /// The second process: the stream written by 10,000 PIPE_WRITE requests, each continuing where the last one's
-    /// result left it, REQUEST_GAP apart, then the end posted; the round trip of each request timed. More than 1% of
-    /// the 10,000 at P99_CEILING or over decides the p99's check, and the requests stop there.
+    /// The second process: `writers` threads, writer `k` on the request record of vCPU `k`, each writing its stream by
+    /// 10,000 PIPE_WRITE requests, each continuing where the last one's result left it, REQUEST_GAP apart, from its
+    /// own 4,096-byte buffer; then the end posted once, by the process's first thread; each request's round trip
+    /// timed. More than 1% of a writer's 10,000 at P99_CEILING or over decides its p99's check, and its requests stop
+    /// there.
     fn write_the_stream(peer: &str) {
         let v: Vec<u64> = peer.split(' ').map(|w| w.parse().unwrap()).collect();
-        let &[page_fd, memory_fd, slot, write_end] = &v[..] else {
+        let &[page_fd, memory_fd, slot, write_end, writers] = &v[..] else {
             panic!("{PEER}={peer}");
         };
         let client = Client::open(page_fd as i32, slot as usize).unwrap();
@@ -1062,16 +1149,37 @@ mod tests {
         client
             .post_maps(&[(BUFFER_VA, guest_runtime::layout::IPA_BASE, CHILD_MEMORY as u64)])
             .unwrap();
+        let lines: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..writers)
+                .map(|writer| {
+                    let (client, view) = (&client, &view);
+                    scope.spawn(move || write_one_stream(client, view, writer, write_end))
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        client.end(0);
+        for line in lines {
+            println!("{line}");
+        }
+    }
+
+    /// Writer `writer`'s stream, on the request record of vCPU `writer`, its chunks staged at `writer * 4096` of the
+    /// child's memory, which the guest's address `BUFFER_VA + writer * 4096` maps; the line it prints.
+    fn write_one_stream(client: &Client, view: &ConcurrentGuestMemory<'_>, writer: u64, write_end: u64) -> String {
         let (mut written, mut ns, mut slow) = (0u64, Vec::with_capacity(REQUESTS), 0);
         let mut chunk = [0u8; 100];
         for k in 0..REQUESTS {
             let n = request_length(k);
             for (i, b) in chunk[..n].iter_mut().enumerate() {
-                *b = stream_byte(written + i as u64);
+                *b = stream_byte(writer, written + i as u64);
             }
-            view.write(0, &chunk[..n]);
+            view.write(writer * 4096, &chunk[..n]);
             let t = Instant::now();
-            let (taken, _, _) = client.request([PIPE_WRITE, write_end, BUFFER_VA, n as u64]);
+            let (taken, _, _) = client.request(
+                writer as usize,
+                [PIPE_WRITE, write_end, BUFFER_VA + writer * 4096, n as u64],
+            );
             let elapsed = t.elapsed().as_nanos() as u64;
             ns.push(elapsed);
             written += taken;
@@ -1081,14 +1189,13 @@ mod tests {
             }
             std::thread::sleep(REQUEST_GAP);
         }
-        client.end(0);
         let made = ns.len();
         ns.sort_unstable();
-        println!(
-            "cross-process peer: wrote {written} bytes in {made} PIPE_WRITE requests; round trip median {} ns, p99 {} ns",
+        format!(
+            "cross-process peer: writer {writer} wrote {written} bytes in {made} PIPE_WRITE requests; round trip median {} ns, p99 {} ns",
             ns[made / 2],
             ns[made * 99 / 100]
-        );
+        )
     }
 
     /// Sprint 363: a child gone without its end or stop is found at the server's look, at most 100 ms after its last,
