@@ -48,6 +48,8 @@ current document for its subject), `complete` (a point-in-time record that does 
 | `review-2026-10-16-full.md` | the full review that made the plan the roadmap (received from the user) | complete |
 | `review-2026-10-17-360.md` | review: a 360 of the project | complete |
 | `review-2026-10-17-sdd-hardening.md` | review: hardening the SDD discipline | complete |
+| `response-to-review-method-and-theory-2026-12-03.md` | response to the review: what the recordings, the judges, the speed figures and the graphics path show against the whole project, and what must be done | complete |
+| `method-and-theory-interrogated-2026-12-03.md` | analysis: each claim of the method and the theory tested against what the project built and measured, with a verdict | complete |
 | `review-2026-12-03-method-and-theory-r2.md` | review: the method, the theory, the speed arithmetic and the four risks to play (round 2) | complete (verified and applied at Sprint 389's card; two corrections in `BLACKBOARD.md` `## Surfaced for review`, 2026-12-04) |
 | `built-archive-2026-10-30.md` | `BLACKBOARD.md` `## Built`, rolled out of the tail | archive |
 | `decisions-archive-2026-10-30.md` | `BLACKBOARD.md` `## Decisions`, rolled out of the tail | archive |

@@ -1,10 +1,10 @@
 # Response to the review of the method and theory — what works, and what must be done
 
-Date: 2026-12-04. Status: response. It answers `docs/review-2026-12-03-method-and-theory-r2.md` against the whole
+Date: 2026-12-03. Status: response. It answers `docs/review-2026-12-03-method-and-theory-r2.md` against the whole
 project: the code, the stored Windows runs, the roadmap (`docs/rust-port-plan-2026-10-24.md`), the founding direction
 (`windows_to_macos_research_direction_v0_2.md`) and the research paper
 (`docs/research-paper-growing-a-runtime-from-observation-2026-10-18.md`). Every figure was read from the tree on
-2026-12-04; the path follows it. Where a figure could not be settled, the text says so.
+2026-12-03; the path follows it. Where a figure could not be settled, the text says so.
 
 The review lists four things between here and a played game and calls them the remaining work. This response treats
 them, and the review's other gaps, as necessities: until they are met, w2m is proven on one slice of one game, and
