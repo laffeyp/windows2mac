@@ -1099,3 +1099,30 @@ Rust, and the store refuses a run whose `profile.txt` is not the laptop's.
 **Finding (#117):** a Decision stated in prose, with no check in code, was undone by a later card's deferral, and the
 reviews that read every card never held a row to it. The store's refusal is the first check; card 373 holds every
 evidence run's profile to the reference in a test, before any card compares or relies on a row.
+
+### 2026-12-04 — Sprints 373-388: the re-take on the laptop's rows, the supervisor's plants, and a contract gone vacuous again
+
+**What happened:** Sprints 373-384 moved the reference from GitHub's runner to the laptop's stored rows: the machine
+named exactly in code (377), the route by which a frozen family is held to a re-taken contract (378), the version and
+system values, the system messages, the profile and paths, the screen at 120 DPI, the time zone, locale and file values
+(379-384), and the count of values the game's comparison accepts only because a runner run agrees (8 at Sprint 383, 5
+from Sprint 384, all the display adapter enumeration's). Sprint 385 finished Sprint 370's APCs and waitable timers;
+Sprints 386-388 measured the runtime word by host request class and built two of C2's three prerequisites. From Sprint
+385 the supervisor planted at least one fault of its own in every close, on a quiet tree, after the builder's.
+
+**What worked:** the supervisor's own plants found two judges weaker than their builders claimed. At Sprint 386 a
+changed class row in the stored split passed the builder's totals-only judge until every row was held to its record's
+sidecar; at Sprint 385 the 10,000-APC flood caught the queue taken outside its lock in 0 of 126 runs, and the lock was
+held instead by a source judge. That is evidence for H6: a supervisor that reruns the contracts with its own faults
+catches what the builder's grading missed.
+
+**What got in the way:** reviewer-5 (2026-12-04) counted 27 of the 29 cards of 360-388 declaring no Emits, while each
+gates run writes a full record of the game run and deletes it before the next (`scripts/gates.sh` 178); every Rubber
+Duck Pass since read "no tag declared or fired". The game records also stamp their initial state and injected inputs
+with the hash of empty bytes. The supervisor twice reported a cause it had not run (a SleepEx race at 385, the two-vCPU
+run's seconds owned by parallelism at 387), each corrected by a measurement.
+
+**Finding (#118):** the failure #115 named recurred within thirty sprints: a rule held in `WORKING_AGREEMENT.md` prose
+("'None new' is not an Emits for code that runs") did not hold the cards, as H5 predicts. Cards 390 and 391 put the
+record and its provenance on a check in code: the gates' records kept and read, a functional card refused that declares
+no Emits, and the empty hash refused on the record's initial state and injected inputs.

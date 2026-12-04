@@ -48,6 +48,7 @@ current document for its subject), `complete` (a point-in-time record that does 
 | `review-2026-10-16-full.md` | the full review that made the plan the roadmap (received from the user) | complete |
 | `review-2026-10-17-360.md` | review: a 360 of the project | complete |
 | `review-2026-10-17-sdd-hardening.md` | review: hardening the SDD discipline | complete |
+| `review-2026-12-03-method-and-theory-r2.md` | review: the method, the theory, the speed arithmetic and the four risks to play (round 2) | complete (verified and applied at Sprint 389's card; two corrections in `BLACKBOARD.md` `## Surfaced for review`, 2026-12-04) |
 | `built-archive-2026-10-30.md` | `BLACKBOARD.md` `## Built`, rolled out of the tail | archive |
 | `decisions-archive-2026-10-30.md` | `BLACKBOARD.md` `## Decisions`, rolled out of the tail | archive |
 | `surfaced-archive-2026-10-30.md` | `BLACKBOARD.md` `## Surfaced for review`, rolled out of the tail | archive |
@@ -69,6 +70,7 @@ successor is named in each head and in `BLACKBOARD.md`'s `## Decisions`.
 | `superseded/solution-2026-10-16.md` | `plan-2026-10-09.md`, then the `rust-port-plan` series |
 | `superseded/milestone-playable-slice-2026-10-13.md` | `plan-2026-10-09.md` |
 | `superseded/RUNBOOK-2026-12-03-w2m-r1.md` | `RUNBOOK-2026-12-03-w2m-r2.md` at the repository root (Sprint 388's card) |
+| `superseded/review-2026-12-03-method-and-theory.md` | `review-2026-12-03-method-and-theory-r2.md` (Sprint 389's card) |
 
 ## Moves made 2026-12-03 (applying the reorganizing guide)
 
